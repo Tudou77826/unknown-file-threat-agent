@@ -412,7 +412,6 @@ def project_events_trace(
         "stage": stage,
         "error_type": error_type,
         "report": effective_report,
-        "planner_configuration": manifest_config,
         "conversation_capture": replay["status"],
         "limitations": limitations,
         "event_detail_template": event_detail_template,

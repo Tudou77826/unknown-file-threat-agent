@@ -133,6 +133,7 @@ def test_project_run_trace_produces_five_blocks_without_diagnostics():
 
     assert trace["schema_version"] == SCHEMA_VERSION == 2
     assert "diagnostics" not in trace
+    assert "planner_configuration" not in trace
     for block in ("run_manifest", "steps", "context_events", "gates_and_limits", "outcome_and_grounding"):
         assert block in trace
 

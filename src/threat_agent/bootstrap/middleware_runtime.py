@@ -576,6 +576,20 @@ class MiddlewareJudgmentRunner:
         if skills_catalog:
             system_prompt = system_prompt + "\n\n" + skills_catalog
         from ..judgment.application.reporting import PROMPT_VERSION as REPORT_PROMPT_VERSION
+        report_pipeline = (
+            settings.application.report_pipeline
+            if settings
+            else getattr(report_composer, "pipeline", None)
+        )
+        pub_target = getattr(report_publisher, "delegate", report_publisher)
+        report_prompt_version = (
+            getattr(pub_target, "prompt_version", None)
+            or (
+                "investigation-report/2.0-assembled"
+                if report_pipeline == "assembled"
+                else REPORT_PROMPT_VERSION
+            )
+        )
         self.planner_configuration = {
             "system_prompt_sha256": hashlib.sha256(system_prompt.encode("utf-8")).hexdigest(),
             "model": settings.judgment_model.model_name if settings else getattr(model, "model_name", None),
@@ -585,8 +599,8 @@ class MiddlewareJudgmentRunner:
                 else getattr(report_composer, "model_name", None)
             ),
             "summarizer_model": getattr(summarizer_model, "model_name", None),
-            "report_pipeline": settings.application.report_pipeline if settings else getattr(report_composer, "pipeline", None),
-            "report_prompt_version": REPORT_PROMPT_VERSION,
+            "report_pipeline": report_pipeline,
+            "report_prompt_version": report_prompt_version,
             "max_model_calls": case_budget.max_iterations,
             "max_tool_calls": case_budget.max_tool_calls,
             "max_total_tokens": settings.judgment_budget.max_total_tokens if settings else None,
