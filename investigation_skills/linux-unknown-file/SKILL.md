@@ -1,153 +1,44 @@
 ---
 name: linux-unknown-file
-description: Investigation method for Linux unknown files, including execution, process ancestry, C2, persistence, counter-evidence, and closure requirements.
+description: Linux 未知文件告警标准调查方法论：覆盖实体定位、执行与进程链验证、外联/C2、持久化、数据泄露、勒索迹象与良性反证核查。
 license: Internal
 ---
 
-# Linux Unknown-File Investigation
+# Linux 未知文件调查技能
 
-## Investigation order
+## 1. 标准调查顺序
 
-1. Confirm the file and host investigation anchors.
-2. Activate `file_provenance` when the file's arrival mechanism is not already independently established.
-3. Treat upstream process chains as claims until independent process events verify them.
-4. Confirm actual execution before attributing runtime behavior.
-5. Associate file-origin, network and persistence records using host, process start time, PID and file identity.
-6. Check legitimate package provenance, approved endpoints and operations baselines.
-7. Request finish only after every required active Evidence Role was attempted.
+1. **锚定实体与起点**：告警中的文件路径、哈希、进程链仅为待核实线索。先用 `search_entities` 查找目标主机、文件与进程实体引用，再用 `explore_entity` 查看已有关系和来源活动。
+2. **核实执行与进程血缘**：调用 `query_process_activities` 验证未知文件是否真实执行、由谁启动（父子进程、命令行、运行账号 `euid`、会话与时间）。
+3. **追踪文件来源与落地**：用 `query_file_activities` 核对创建、替换或写入文件的进程，再与本次执行实例关联。
+4. **核查运行时行为**：
+   - 外联/远控：调用 `query_network_activities` 与 `query_socket_activities` 查看目标端点、协议、周期连接与收发流量；必要时用 `calculate_activity_metrics` 统计连接模式或传输汇总。
+   - 持久化：调用 `query_service_activities` 检查 systemd 服务写入、启用与启动；结合 `query_file_activities` 检查 cron、authorized_keys、shell profile 等配置。
+   - 账号与认证：调用 `query_authentication_activities` 检查 SSH/PAM 登录与 `su`/`sudo` 切换记录，确认凭据是否被真实使用。
+   - 扩展与应用上下文：按需调用 `query_extension_activities` 与 `query_related_alerts` 获取应用会话、远端指令响应或关联告警线索。
+5. **反证与业务基线核查**：比较同账号实际执行的任务、进程参数、访问对象和结果，检验正常维护是否解释本次行为。
+6. **原文核对与收敛**：对关键结论所依赖的活动，调用 `get_raw_records` 核对原始记录（仅可传入本次运行已返回的 `activity_id`）。
 
-## Reference authorization (mandatory)
+## 2. 场景化判定要点
 
-Every query is executed against exactly one authorized host and time window.
-Two classes of identifiers exist and they are **not** interchangeable:
+### 后门 / C2
+- 实际执行是前提；仅文件落地或静态扫描命中不足以确认 C2。
+- 周期性外联属于可疑信号，叠加有效持久化（服务/定时任务实际启用或执行）支持高度疑似恶意。
+- 确认恶意需要明确的远控指令/任务交互证据，并把交互与本次执行实例关联。
 
-- **Context references** — entity IDs minted from the alert payload (e.g. a
-  reported process chain). They describe what upstream *claimed*; they are not
-  evidence and cannot be used as query input for raw records or metrics.
-- **Authorized activity references** — activity IDs actually returned by a
-  query in *this* run. Only these may be passed to `get_raw_records` and
-  `calculate_activity_metrics`.
+### 数据泄露
+- 区分探索、读取、打包暂存与实际外传，不能用单一指标下结论：
+  - 敏感文件访问需证实读取成功，而非仅路径提及或拒绝访问；
+  - 需通过进程实例与时间关联将敏感访问、暂存归档与 `query_network_activities` / `query_socket_activities` 外传行为串成完整链路；
+  - 核查本次读写对象、传输方向和接收记录是否与实际备份、监控或同步任务相符。
 
-Consequence for planning: to inspect raw telemetry or compute metrics for a
-process, first issue an activity query that returns it
-(`query_process_activities`, `query_network_activities`, …), then reference the
-returned activity IDs. Referencing context entity IDs directly is rejected by
-the boundary and wastes a round.
+### 勒索
+- 区分尝试性命令与实际破坏：核实批量文件改写/重命名/加密迹象、备份或快照删除是否真实成功，以及是否伴随勒索信生成。
+- 对照日志轮转、压缩归档与部署任务实际处理的路径和产物。
 
-Scope violations are rejected, never silently widened: a rejected call returns
-`reference_not_authorized` with the reason. Read the reason and change your
-next query rather than repeating the same call.
+## 3. 强约束与反证纪律
 
-## Controlled scenario activation
-
-- A model may activate only a scenario present in `activatable_scenarios`.
-- Every activation must cite an existing Evidence, Fact or Finding ID.
-- Activation loads a reviewed local Hypothesis, Evidence Role and EvidenceGap template; it does not create a Fact or Finding.
-- Use `file_provenance` when the initial alert identifies the file but does not independently prove how it arrived.
-- Do not activate the same scenario twice.
-
-## File provenance investigation
-
-Prefer `query_file_origin` when no mechanism is suspected; it checks all supported origin event types in the scoped host and time window. Select a narrower tool instead when existing case context already points to one mechanism or the broad source is unavailable:
-
-- `query_file_downloads`: proxy, downloader or network-to-file correlation.
-- `query_file_transfer`: SCP, SFTP, rsync or equivalent host/session transfer.
-- `query_archive_extraction`: archive-to-file extraction lineage.
-- `query_package_installation`: package transaction that installed the exact file.
-- `query_web_upload_activity`: web process or upload session that wrote the file.
-
-`analyze_file_provenance` deterministically creates origin Facts and Relations. Interpret the results carefully:
-
-- A download, transfer, extraction or web upload establishes delivery; it does not prove maliciousness by itself.
-- A signed trusted package supports a legitimate origin but does not override independently proven malicious runtime behavior.
-- A file-create event proves which process wrote the file only when host, file identity and process instance match.
-- An empty result supports a negative origin observation only when file telemetry Coverage is complete.
-- When file telemetry is partial or unavailable, keep provenance unproven and record the limitation.
-
-## Backdoor/C2 evidence requirements
-
-- File execution is a prerequisite.
-- Periodic communication is a suspicious Finding, not C2 proof by itself.
-- Active persistence plus periodic external communication supports likely malicious.
-- Confirmed malicious requires direct remote-command/task evidence in V1.
-- A trusted signed package and approved endpoint can provide a benign explanation unless stronger contradictory evidence exists.
-
-## Data-exfiltration investigation
-
-Activate `data_exfiltration` only when an existing clue points to sensitive discovery/access, staging, unusual outbound bytes, upload behavior, or encoded DNS. Investigate separate evidence roles instead of treating any one indicator as exfiltration:
-
-1. `query_discovery_commands` establishes reconnaissance intent but never proves collection.
-2. `query_sensitive_file_access` must show a successful read/open/mmap/copy, not merely a pathname mention or denied access.
-3. `query_archive_activity` or `query_staging_directory_activity` must connect sensitive source objects to a concrete transferable object.
-4. `query_data_transfer`, `query_http_activity`, or `query_dns_payload_activity` must attribute egress to a process instance and destination.
-5. `query_data_transfer_baseline` checks approved backup, monitoring, package-distribution, domain and destination explanations.
-6. Run the scenario Analyzer that matches the channel. HTTPS confirmation requires the transmitted object to be the same staged object. DNS confirmation requires a process-attributed high-entropy sequence with payload and the sensitive staging chain.
-
-Sensitive access alone is not theft. Archive creation alone is not staging of sensitive data. High outbound volume alone is not exfiltration. Encoded DNS alone is not malicious. Confirmed exfiltration requires an ordered, entity-linked chain and no matching approved baseline.
-
-## Ransomware investigation
-
-Separate attempted commands and suspicious bulk behavior from actual destructive impact:
-
-1. Measure affected-file count, files per minute and directory breadth.
-2. Require both content transformation evidence (entropy/header changes) and a consistent rename pattern before producing probable encryption.
-3. Check whether backup deletion, snapshot destruction or service disruption actually succeeded; command text is not an outcome.
-4. Correlate repeated ransom-note creation with the affected locations.
-5. Query approved deployment, encryption rotation, compression, backup and log-rotation baselines.
-6. Confirm ransomware only when execution, broad impact, encryption-like transformation, destructive/ransom impact and counter-evidence review form one attributed chain.
-
-## Controlled cross-host investigation
-
-- A candidate host must be explicitly named in cited evidence such as a successful file transfer. A shared endpoint alone is not propagation proof.
-- Submit a `ScopeRequest`; never assume approval. Policy validates host grounding, minimal domains, time range and expansion budget.
-- After approval, confirm hash presence, related authenticated access and target execution, then query asset/deployment context.
-- A successful source-side transfer does not prove target execution. Approved fleet deployment is counter-evidence.
-- When approval is pending or denied, record the target evidence gaps as unavailable and do not query target-only records.
-
-## Prohibited reasoning
-
-- Unknown does not mean malicious.
-- Root execution, `/tmp`, SSH, shell, systemd and cron are not malicious independently.
-- An empty query is not proof of absence unless Coverage is complete.
-- Do not create Fact or Finding in the LLM; request an Analysis Tool.
-- Do not invent a scenario, EvidenceRole or EvidenceGap outside the supplied activation catalog.
-- Do not treat a trusted origin as proof that the running process was not injected, replaced or abused.
-
-## Linux evidence-source checklist
-
-Use this checklist to select Evidence Tools, not to execute shell commands or access the Agent runtime filesystem.
-
-- Execution and ancestry: process start/exit records, exec telemetry, parent-child relations, process start time, executable identity and user identity.
-- Authentication: SSH/PAM success and failure, sudo/su transitions, TTY/session identity, source address, account and key identifiers. Shell history is supporting context only because it can be absent or modified.
-- Persistence: systemd unit write/enable/start, cron/at jobs, authorized keys, shell profiles, `rc.local`, init scripts, loader configuration and container restart policies. Configuration presence is not active persistence until activation or execution is observed.
-- File behavior: create/read/write/rename/delete, content hashes, headers, entropy, archive lineage and affected-directory metrics. A pathname mention is not a successful access.
-- Network: process-attributed connect/listen/socket I/O, DNS query sequence, HTTP upload result, byte counts and approved endpoint baseline.
-- Containers: container and host PID mapping, image/digest, mounts, namespace, runtime events, entrypoint and container restart context. Do not attribute host activity from a container PID without identity mapping.
-- Kubernetes: workload identity, namespace, pod/container, image digest, audit verb, API object, `exec`/`attach`, Secret access and ServiceAccount context. A pod name alone is not a stable identity.
-
-## Alternative-source strategy
-
-When the preferred source is missing, do not convert absence into a negative Fact. Use an eligible alternative source when it can answer the same Evidence Role:
-
-- Missing file-read telemetry: archive membership, process open-file telemetry, staging lineage or application audit logs may support collection, but command text alone cannot confirm a read.
-- Missing process ancestry: correlate executable identity, process start time, session and audit execution; keep attribution limited if PID reuse or boot identity is unresolved.
-- Missing network process attribution: use endpoint flow plus socket/audit correlation; network flow alone cannot prove which process transmitted data.
-- Missing systemd audit: combine unit content, file creation, enablement state and observed service execution; static unit presence alone is insufficient.
-- Missing authentication logs: session, process ancestry, key use and source-host records can support a candidate path, but cannot confirm a login without an authentication outcome.
-- Partial Coverage: request another source or preserve the EvidenceGap and limitation. Never state that behavior did not occur.
-
-## Evidence Pack and repair discipline
-
-- Each query produces an Evidence Pack describing its target Gap/Role, scope, returned Evidence, Coverage, limitations and AnalysisObligations.
-- Prefer tools recommended by a blocking RepairAction before optional investigation.
-- A complete empty Evidence Pack can resolve the requested question negatively only when the query covered every required alternative.
-- An incomplete empty Evidence Pack requires an alternative source or an explicit unresolved limitation.
-- A Validator repair may reopen a Gap, but it does not lower Analyzer thresholds or authorize invented Evidence.
-
-## Investigation convergence
-
-- Resolve critical required roles before optional context.
-- Check at least one legitimate competing explanation for malicious chains.
-- Avoid repeating a query with identical scope and parameters.
-- Do not activate C2, exfiltration, ransomware or cross-host branches without a cited clue when an explicit scenario profile is already active.
-- Near the budget limit, prioritize closure-blocking Gaps and report optional unknowns as limitations.
+- **未知 ≠ 恶意**：位于 `/tmp`、`root` 执行、SSH/shell/systemd/cron 单独出现均不构成恶意证明。
+- **空结果 ≠ 未发生**：查询返回空只说明当前数据源与过滤条件下未命中，需结合覆盖范围记录为未确认事项。
+- **引用边界**：`get_raw_records` 与 `calculate_activity_metrics` 只能引用本次运行活动查询返回的 `activity_id`，禁止使用告警上下文里的实体 ID 或自行构造 ID。
+- **技能定位**：本技能仅用于指导调查步骤与核查清单，不得作为案件事实写入报告证据引用。

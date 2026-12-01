@@ -12,20 +12,24 @@ import html
 import io
 import json
 import time
+from pathlib import Path
 from typing import Any, Protocol
 
 from fastapi import FastAPI, Header, HTTPException
-from fastapi.responses import HTMLResponse, RedirectResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response, StreamingResponse
 
 from ...contracts import (
     ApprovalDecision,
     InvestigationCreateRequest,
     InvestigationRunReadModel,
 )
+from ...contracts.run_operations import RunOperationBusy
 from ..projection.case_projector import case_read_payload
 from ..read_model.store import CaseReadStore
 from ..read_model.demo_store import DemoComparisonStore
 from . import pages
+from .run_trace import project_run_trace
+from .conversation import project_conversation, render_conversation, render_conversation_content
 
 
 class DemoRunServicePort(Protocol):
@@ -33,6 +37,7 @@ class DemoRunServicePort(Protocol):
     def get_investigation(self, run_id: str) -> InvestigationRunReadModel | None: ...
     def list_runs(self) -> list: ...
     def get_trajectory(self, run_id: str): ...
+    def get_trace_event(self, run_id: str, sequence: int): ...
     def start_alert(self, raw_alert: dict) -> str: ...
     def get_evidence(self, run_id: str, ref: str) -> list: ...
     def list_audit(self, *, action=None, run_id=None, limit=300) -> list: ...
@@ -49,6 +54,7 @@ class DebugServicePort(Protocol):
     def list_checkpoints(self, run_id: str) -> list: ...
     def state_summary(self, run_id: str, checkpoint_id: str): ...
     def resume(self, run_id: str, checkpoint_id: str, *, value=None) -> dict: ...
+    def start_resume(self, run_id: str, checkpoint_id: str, *, value=None) -> None: ...
 
 
 class EventServicePort(Protocol):
@@ -56,6 +62,11 @@ class EventServicePort(Protocol):
     def event_detail(self, event_id: str) -> dict: ...
     def data_sources(self, event_id: str | None = None) -> list: ...
     def data_samples(self, activity_type: str, limit: int = 20) -> list: ...
+    def search_entities(self, *, text="", entity_type=None, limit=50, cursor=None) -> dict: ...
+    def entity_graph(self, *, limit=100, cursor=None) -> dict: ...
+    def entity_detail(self, entity_ref: str, *, cursor=None, observation_cursor=None,
+                      snapshot_cursor=None, alert_cursor=None, candidate_cursor=None) -> dict: ...
+    def record_submitted_alert(self, raw_alert: dict[str, Any]) -> None: ...
 
 
 class AlertIntakePort(Protocol):
@@ -72,6 +83,13 @@ class ModelServiceSettingsPort(Protocol):
 
     def read(self) -> dict: ...
     def save(self, payload: dict) -> dict: ...
+
+
+class EvalServicePort(Protocol):
+    """Read-only view over persisted agent_eval baseline outputs."""
+
+    def list_baselines(self) -> dict: ...
+    def get_baseline(self, name: str) -> dict: ...
 
 
 def _fmt_dur(value):
@@ -119,6 +137,9 @@ def create_app(
     settings_overview: dict | None = None,
     model_service_settings: ModelServiceSettingsPort | None = None,
     alert_intake: AlertIntakePort | None = None,
+    case_preview: bool = False,
+    skills_overview: dict | None = None,
+    eval_service: EvalServicePort | None = None,
 ) -> FastAPI:
     app = FastAPI(title="Unknown File Threat Agent", version="2.0")
 
@@ -142,6 +163,18 @@ def create_app(
     def health() -> dict[str, str]:
         return {"status": "ok"}
 
+    @app.get("/assets/vendor/cytoscape-3.35.0.min.js", include_in_schema=False)
+    def cytoscape_asset() -> FileResponse:
+        asset = Path(__file__).parent / "static" / "vendor" / "cytoscape-3.35.0.min.js"
+        return FileResponse(asset, media_type="application/javascript",
+                            headers={"Cache-Control": "public, max-age=31536000, immutable"})
+
+    @app.get("/assets/vendor/vis-network-10.1.5.min.js", include_in_schema=False)
+    def vis_network_asset() -> FileResponse:
+        asset = Path(__file__).parent / "static" / "vendor" / "vis-network-10.1.5.min.js"
+        return FileResponse(asset, media_type="application/javascript",
+                            headers={"Cache-Control": "public, max-age=31536000, immutable"})
+
     # ------------------------------------------------------------- cases
 
     @app.get("/api/cases/{case_id}")
@@ -150,7 +183,7 @@ def create_app(
 
     @app.get("/cases/{case_id}")
     def case_page(case_id: str, x_tenant_id: str = Header(default="default")):
-        return RedirectResponse("/workbench/cases")
+        return RedirectResponse("/workbench")
 
     # ------------------------------------------------------------- demo data
 
@@ -192,11 +225,33 @@ def create_app(
         for item in demo_run_service.list_runs():
             payload = item.model_dump(mode="json")
             detail = demo_run_service.get_investigation(item.run.run_id)
+            report = getattr(detail, "investigation_report", None) if detail else None
+            payload["report_available"] = bool(report)
+            verdict_obj = getattr(report, "verdict", None) if report else None
+            verdict_lvl = getattr(verdict_obj, "level", None) if verdict_obj else None
+            payload["verdict_level"] = getattr(verdict_lvl, "value", verdict_lvl)
+            payload["publication_status"] = getattr(report, "publication_status", None) if report else None
             token: dict[str, int] = {}
-            for event in detail.events:
-                for key, value in (event.token_usage or {}).items():
+            rounds_count = 0
+            total_ms = 0.0
+            for event in (getattr(detail, "events", None) or []):
+                for key, value in (getattr(event, "token_usage", None) or {}).items():
                     token[key] = token.get(key, 0) + int(value)
+                details = getattr(event, "details", None) or {}
+                if details.get("kind") == "round":
+                    rounds_count += 1
+                if getattr(event, "duration_ms", None):
+                    total_ms += float(event.duration_ms)
             payload["token_usage"] = token
+            payload["rounds_count"] = rounds_count
+            started = getattr(item.run, "started_at", None)
+            completed = getattr(item.run, "completed_at", None)
+            if started and completed:
+                payload["duration_seconds"] = round(max(0.0, (completed - started).total_seconds()), 1)
+            elif total_ms > 0:
+                payload["duration_seconds"] = round(total_ms / 1000.0, 1)
+            else:
+                payload["duration_seconds"] = None
             # Display labels: templates consume these instead of raw enum values.
             payload["source_label"] = pages.dataset_zh(item.dataset_id)
             payload["profile_label"] = pages.profile_zh(item.profile_id)
@@ -208,6 +263,31 @@ def create_app(
     @app.get("/api/runs/{run_id}")
     def get_run(run_id: str) -> dict[str, Any]:
         return _run_or_404(run_id).model_dump(mode="json")
+
+    @app.get("/api/runs/{run_id}/trace")
+    def run_trace(run_id: str) -> dict[str, Any]:
+        return project_run_trace(_run_or_404(run_id))
+
+    @app.get("/api/runs/{run_id}/trace/events/{sequence}")
+    def trace_event(run_id: str, sequence: int) -> dict[str, Any]:
+        if demo_run_service is None:
+            raise HTTPException(status_code=503, detail="Investigation runner is not configured")
+        event = demo_run_service.get_trace_event(run_id, sequence)
+        if event is None:
+            raise HTTPException(status_code=404, detail="Recorded event not found")
+        return event.model_dump(mode="json")
+
+    @app.get("/api/runs/{run_id}/conversation")
+    def get_conversation(run_id: str) -> dict[str, Any]:
+        investigation = _run_or_404(run_id)
+        return project_conversation(investigation.events, run_status=investigation.run.status)
+
+    @app.get("/workbench/runs/{run_id}/conversation", response_class=HTMLResponse)
+    def conversation_page(run_id: str, embedded: bool = False) -> str:
+        investigation = _run_or_404(run_id)
+        projection = project_conversation(investigation.events, run_status=investigation.run.status)
+        return (render_conversation_content(run_id, projection, embedded=True)
+                if embedded else render_conversation(run_id, projection))
 
     @app.post("/api/runs/{run_id}/replay", status_code=202)
     def replay_run(run_id: str) -> dict[str, str]:
@@ -265,6 +345,12 @@ def create_app(
         alert = payload.get("alert")
         if not isinstance(alert, dict) or not alert:
             raise HTTPException(status_code=422, detail="alert payload is required")
+        record_alert = getattr(event_service, "record_submitted_alert", None)
+        if callable(record_alert):
+            try:
+                record_alert(alert)
+            except ValueError as error:
+                raise HTTPException(status_code=400, detail=str(error)) from error
         run_id = demo_run_service.start_alert(alert)
         return {"run_id": run_id, "status": "queued", "location": f"/api/runs/{run_id}"}
 
@@ -281,6 +367,9 @@ def create_app(
                 failed += 1
                 continue
             try:
+                record_alert = getattr(event_service, "record_submitted_alert", None)
+                if callable(record_alert):
+                    record_alert(alert)
                 run_ids.append(demo_run_service.start_alert(alert))
                 accepted += 1
             except Exception:
@@ -324,6 +413,8 @@ def create_app(
             raise HTTPException(status_code=422, detail=str(error)) from error
         except KeyError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
+        except RunOperationBusy as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
         return result
 
     # ------------------------------------------------------------- audit
@@ -415,6 +506,50 @@ def create_app(
         }
         return {**knowledge_overview, "stats": stats}
 
+    @app.get("/api/skills")
+    def skills_view() -> dict[str, Any]:
+        if skills_overview is None:
+            return {"skills_dir": "", "count": 0, "skills": []}
+        return skills_overview
+
+    @app.get("/api/eval/baselines")
+    def list_eval_baselines() -> dict[str, Any]:
+        if eval_service is None:
+            return {"eval_root": "", "count": 0, "baselines": []}
+        return eval_service.list_baselines()
+
+    @app.get("/api/eval/baselines/{name}")
+    def get_eval_baseline(name: str) -> dict[str, Any]:
+        if eval_service is None:
+            raise HTTPException(status_code=503, detail="Eval service is not configured")
+        try:
+            return eval_service.get_baseline(name)
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail=str(error)) from error
+
+    @app.get("/api/eval/jobs")
+    def list_eval_jobs() -> dict[str, Any]:
+        if eval_service is None:
+            return {"jobs": []}
+        return {"jobs": eval_service.list_jobs()}
+
+    @app.post("/api/eval/run", status_code=202)
+    def run_eval_baseline(body: dict[str, Any]) -> dict[str, Any]:
+        if eval_service is None:
+            raise HTTPException(status_code=503, detail="Eval service is not configured")
+        try:
+            job = eval_service.start_run(
+                name=str(body.get("name") or ""),
+                suite=str(body.get("suite") or "demo"),
+                smoke=bool(body.get("smoke", False)),
+                epochs=int(body.get("epochs") or 1),
+            )
+            return {"job": job}
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+        except RuntimeError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+
     # ------------------------------------------------------------- debug
 
     @app.get("/api/debug/runs/{run_id}/checkpoints")
@@ -450,17 +585,10 @@ def create_app(
         if not checkpoint_id:
             raise HTTPException(status_code=422, detail="checkpoint_id is required")
         _run_or_404(run_id)
-        # Replay can run a full LLM chain: launch in background, progress
-        # streams into the run ledger as debug-marked events.
-        import threading
-
-        threading.Thread(
-            target=debug_service.resume,
-            args=(run_id, checkpoint_id),
-            kwargs={"value": payload.get("value")},
-            name=f"debug-resume-{run_id}",
-            daemon=True,
-        ).start()
+        try:
+            debug_service.start_resume(run_id, checkpoint_id, value=payload.get("value"))
+        except RunOperationBusy as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
         return {"status": "replaying", "checkpoint_id": checkpoint_id}
 
     # ------------------------------------------------------------- events / data
@@ -480,11 +608,96 @@ def create_app(
         except KeyError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
 
+    @app.get("/api/events/{event_id}/graph")
+    def event_graph_route(
+        event_id: str,
+        center: str | None = None,
+        hops: int = 2,
+        max_nodes: int = 30,
+    ) -> dict[str, Any]:
+        fn = getattr(event_service, "event_graph", None)
+        if not callable(fn):
+            raise HTTPException(status_code=503, detail="Event graph service is not configured")
+        try:
+            return fn(event_id, center=center or None, hops=hops, max_nodes=max_nodes)
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail=str(error)) from error
+
+    @app.get("/api/events/{event_id}/activities")
+    def event_activities_route(
+        event_id: str,
+        activity_type: str | None = None,
+        anchor_only: bool = True,
+        q: str = "",
+        page: int = 1,
+        page_size: int = 30,
+    ) -> dict[str, Any]:
+        fn = getattr(event_service, "event_activities", None)
+        if not callable(fn):
+            raise HTTPException(status_code=503, detail="Event activities service is not configured")
+        try:
+            return fn(
+                event_id,
+                activity_type=activity_type or None,
+                anchor_only=anchor_only,
+                q=q,
+                page=page,
+                page_size=page_size,
+            )
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail=str(error)) from error
+
     @app.get("/api/data/sources")
     def data_sources() -> dict[str, Any]:
         if event_service is None:
             raise HTTPException(status_code=503, detail="Event service is not configured")
         return {"sources": event_service.data_sources()}
+
+    @app.get("/api/data/entities")
+    def search_entities(text: str = "", entity_type: str | None = None,
+                        limit: int = 50, cursor: str | None = None) -> dict[str, Any]:
+        search = getattr(event_service, "search_entities", None)
+        if not callable(search):
+            raise HTTPException(status_code=503, detail="Entity data service is not configured")
+        try:
+            return search(text=text, entity_type=entity_type or None, limit=limit, cursor=cursor)
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+
+    @app.get("/api/data/graph")
+    def entity_graph(limit: int = 100, cursor: str | None = None) -> dict[str, Any]:
+        graph = getattr(event_service, "entity_graph", None)
+        if not callable(graph):
+            raise HTTPException(status_code=503, detail="Entity graph service is not configured")
+        try:
+            return graph(limit=limit, cursor=cursor)
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+
+    @app.get("/api/data/graph-alerts")
+    def graph_alerts() -> dict[str, Any]:
+        read = getattr(event_service, "graph_alerts", None)
+        if not callable(read):
+            raise HTTPException(status_code=503, detail="Graph alerts are not configured")
+        return {"alerts": read()}
+
+    @app.get("/api/data/entity")
+    def entity_detail(entity_ref: str, cursor: str | None = None,
+                      observation_cursor: str | None = None,
+                      snapshot_cursor: str | None = None,
+                      alert_cursor: str | None = None,
+                      candidate_cursor: str | None = None) -> dict[str, Any]:
+        get_entity = getattr(event_service, "entity_detail", None)
+        if not callable(get_entity):
+            raise HTTPException(status_code=503, detail="Entity data service is not configured")
+        try:
+            return get_entity(entity_ref, cursor=cursor, observation_cursor=observation_cursor,
+                              snapshot_cursor=snapshot_cursor, alert_cursor=alert_cursor,
+                              candidate_cursor=candidate_cursor)
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail="Entity not found") from error
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
 
     @app.get("/api/data/sources/{activity_type}")
     def data_samples(activity_type: str) -> dict[str, Any]:
@@ -538,6 +751,8 @@ def create_app(
     def workbench_page() -> str:
         if demo_run_service is None:
             raise HTTPException(status_code=503, detail="Investigation runner is not configured")
+        if case_preview:
+            return pages.render_case_preview_runs()
         pending_count = len(approval_service.list_pending()) if approval_service is not None else None
         return pages.render_workbench(pending_count)
 
@@ -545,6 +760,8 @@ def create_app(
     def events_page() -> str:
         if event_service is None:
             raise HTTPException(status_code=503, detail="Event service is not configured")
+        if case_preview:
+            return pages.render_case_preview_events()
         return pages.render_events()
 
     @app.get("/workbench/events/{event_id}", response_class=HTMLResponse)
@@ -617,7 +834,7 @@ def create_app(
     def data_page() -> str:
         if event_service is None:
             raise HTTPException(status_code=503, detail="Event service is not configured")
-        return pages.render_data_browser(event_service.data_sources())
+        return pages.render_data_browser([])
 
     @app.get("/workbench/settings", response_class=HTMLResponse)
     def settings_page() -> str:
@@ -646,21 +863,17 @@ def create_app(
             raise HTTPException(status_code=422, detail=result["validation_error"])
         return result
 
-    @app.get("/workbench/approvals", response_class=HTMLResponse)
-    def approvals_page() -> str:
-        if approval_service is None:
-            raise HTTPException(status_code=503, detail="Approval service is not configured")
-        return pages.render_approvals(len(approval_service.list_pending()))
+    @app.get("/workbench/approvals")
+    def approvals_page():
+        return RedirectResponse("/workbench")
 
-    @app.get("/workbench/audit", response_class=HTMLResponse)
-    def audit_page() -> str:
-        return pages.render_audit()
+    @app.get("/workbench/audit")
+    def audit_page():
+        return RedirectResponse("/workbench")
 
-    @app.get("/workbench/cases", response_class=HTMLResponse)
-    def cases_page() -> str:
-        if demo_run_service is None:
-            raise HTTPException(status_code=503, detail="Investigation runner is not configured")
-        return pages.render_cases()
+    @app.get("/workbench/cases")
+    def cases_page():
+        return RedirectResponse("/workbench")
 
     @app.get("/workbench/knowledge", response_class=HTMLResponse)
     def knowledge_page() -> str:
@@ -674,6 +887,27 @@ def create_app(
             # gate, so the page can never disagree with the API.
             knowledge_view()["stats"],
         )
+
+    @app.get("/workbench/skills", response_class=HTMLResponse)
+    def skills_page(skill: str | None = None) -> str:
+        return pages.render_skills(skills_overview or {}, skill)
+
+    @app.get("/workbench/eval", response_class=HTMLResponse)
+    def eval_list_page() -> str:
+        overview = eval_service.list_baselines() if eval_service is not None else {
+            "eval_root": "", "count": 0, "baselines": []
+        }
+        return pages.render_eval_list(overview)
+
+    @app.get("/workbench/eval/{name}", response_class=HTMLResponse)
+    def eval_detail_page(name: str) -> str:
+        if eval_service is None:
+            raise HTTPException(status_code=503, detail="Eval service is not configured")
+        try:
+            detail = eval_service.get_baseline(name)
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail=str(error)) from error
+        return pages.render_eval_detail(detail)
 
     @app.get("/workbench/compare", response_class=HTMLResponse)
     def compare_page(a: str = "", b: str = "") -> str:
@@ -698,12 +932,40 @@ def create_app(
         durations = [item.duration_ms for item in all_entries if item.duration_ms]
         max_duration = max(durations) if durations else 0
 
+        def evidence_link(ref, index):
+            return f'<a class="evref" data-ref="{html.escape(ref)}" href="#">查看记录 {index}</a>'
+
+        def _smart_summary(item) -> str:
+            detail = item.detail or {}
+            tool_name = str(detail.get("tool_name") or "")
+            if item.kind == "tool" and tool_name:
+                label = pages.tool_zh(tool_name)
+                args = detail.get("arguments") or detail.get("input") or {}
+                arg_bits: list[str] = []
+                if isinstance(args, dict):
+                    for k in ("host_refs", "operations", "protocols", "text", "entity_type", "operation", "skill_name"):
+                        v = args.get(k)
+                        if v:
+                            val_s = ",".join(str(x) for x in v[:3]) if isinstance(v, list) else str(v)
+                            arg_bits.append(f"{k}={val_s}")
+                res = detail.get("result") or {}
+                cnt_text = ""
+                if isinstance(res, dict):
+                    for rk in ("activities", "records", "entities", "timeline", "items"):
+                        rv = res.get(rk)
+                        if isinstance(rv, list):
+                            cnt_text = f" → 返回 {len(rv)} 条"
+                            break
+                arg_str = f"（{' · '.join(arg_bits[:3])}）" if arg_bits else ""
+                return f"{label}{arg_str}{cnt_text}"
+            return item.summary
+
         def entries_html(items):
             parts = []
             for item in items:
                 refs = " ".join(
-                    f'<a class="evref" data-ref="{html.escape(ref)}" href="#">{html.escape(ref)}</a>'
-                    for ref in item.evidence_refs
+                    evidence_link(ref, index)
+                    for index, ref in enumerate(item.evidence_refs, start=1)
                 ) or "—"
                 detail_text = json.dumps(item.detail, ensure_ascii=False, indent=1)
                 if item.kind in ("model_input", "model_output") and len(detail_text) > 1200:
@@ -721,7 +983,7 @@ def create_app(
                 parts.append(
                     f"<details class='entry'><summary><span class='tag {html.escape(item.kind)}'>"
                     f"{html.escape(pages.kind_zh(item.kind))}</span>{debug_mark} "
-                    f"{html.escape(item.summary)}{dur}</summary>"
+                    f"{html.escape(_smart_summary(item))}{dur}</summary>"
                     f"{bar}<div class='refs'>节点 {html.escape(item.node or '·')} · 证据: {refs}{token}</div>"
                     f"<pre>{detail}</pre></details>"
                 )
@@ -729,10 +991,13 @@ def create_app(
 
         rounds_html = ""
         knowledge_items = []
+        skill_items = []
         for round_item in trajectory.rounds:
             for item in round_item.entries:
                 if item.kind == "knowledge":
                     knowledge_items.append(item)
+                elif item.kind == "skill":
+                    skill_items.append(item)
             observation = round_item.observation or "（本轮无观察句）"
             # Kept out of the f-string expression: a backslash inside an
             # f-string expression is a syntax error before Python 3.12.
@@ -746,25 +1011,42 @@ def create_app(
         for item in trajectory.phase_entries:
             if item.kind == "knowledge":
                 knowledge_items.append(item)
+            elif item.kind == "skill":
+                skill_items.append(item)
+        available_skills: list[str] = []
+        middlewares_list: list[str] = []
+        mw_triggers: dict[str, int] = {}
+        for event in investigation.events:
+            d = event.details or {}
+            if not available_skills and isinstance(d.get("available_skills"), list) and d["available_skills"]:
+                available_skills = [str(name) for name in d["available_skills"]]
+            if not middlewares_list and isinstance(d.get("middlewares"), list) and d["middlewares"]:
+                middlewares_list = [str(name) for name in d["middlewares"]]
+            mw_name = str(d.get("middleware") or "")
+            if mw_name:
+                mw_triggers[mw_name] = mw_triggers.get(mw_name, 0) + 1
+            else:
+                code = str(d.get("code") or d.get("reason_code") or "")
+                kind = str(d.get("kind") or "")
+                if code == "budget_exhausted" or kind == "gate":
+                    mw_triggers["BudgetMiddleware"] = mw_triggers.get("BudgetMiddleware", 0) + 1
+                elif code in {"reference_not_authorized", "host_out_of_scope", "time_out_of_scope", "tool_not_allowed"}:
+                    mw_triggers["BoundaryMiddleware"] = mw_triggers.get("BoundaryMiddleware", 0) + 1
+                elif kind == "context" or "compact" in str(d.get("action") or "").lower():
+                    mw_triggers["SummarizationMiddleware"] = mw_triggers.get("SummarizationMiddleware", 0) + 1
+                elif d.get("reduced") is True:
+                    mw_triggers["ReducerMiddleware"] = mw_triggers.get("ReducerMiddleware", 0) + 1
         phases_html = entries_html(trajectory.phase_entries)
         knowledge_html = "".join(
             pages.knowledge_card_html(item) for item in knowledge_items
         ) or "<p class='muted'>本次运行没有知识检索记录</p>"
+        skills_html = pages.run_skills_html(available_skills, skill_items)
+        middleware_html = pages.middleware_stack_html(middlewares_list, mw_triggers)
 
         report = investigation.investigation_report
         if report is not None:
             verdict_key = report.verdict.level.value
             verdict_zh = pages.VERDICT_ZH.get(verdict_key, verdict_key)
-            key_evidence = "".join(
-                "<div class='ev-item'>" + html.escape(st.text)
-                + " ".join(
-                    f"<a class='evref' data-ref='{html.escape(ref)}' href='#'>"
-                    f"<span class='mono'>{html.escape(ref)}</span></a>"
-                    for ref in st.supporting_refs
-                )
-                + "</div>"
-                for st in report.key_evidence
-            ) or "<p class='muted'>无关键证据（兜底发布）</p>"
             fallback = (
                 "<div class='fallback-warn'>⚠ 兜底发布：未通过证据接地校验，本报告不含任何安全结论断言。</div>"
                 if report.publication_status == "fallback"
@@ -800,28 +1082,197 @@ def create_app(
             pub_label = pages.PUBLICATION_ZH.get(report.publication_status, report.publication_status)
             pub_tone = "ok" if report.publication_status == "grounded" else "warn"
 
-            key_evidence = "".join(
-                "<div class='ev-card'><span class='ev-idx'>" + str(index) + "</span>"
-                "<div class='ev-body'><p class='ev-text'>" + html.escape(st.text) + "</p>"
-                + (
-                    "<div class='ev-refs'>"
-                    + "".join(
-                        f"<a class='evref' data-ref='{html.escape(ref)}' href='#'>{html.escape(ref)}</a>"
-                        for ref in st.supporting_refs
-                    )
-                    + "</div>"
-                    if st.supporting_refs else ""
+            THREAT_TYPE_ZH = {
+                "backdoor_c2": "后门 / C2 远控",
+                "data_exfiltration": "数据泄露",
+                "ransomware": "勒索软件",
+                "other": "其他威胁",
+                "unknown": "未明确类型",
+            }
+            threat_type = str(getattr(report.verdict, "threat_type", "") or "")
+            threat_badge = (
+                f"<span class='pill info'>{html.escape(THREAT_TYPE_ZH.get(threat_type, threat_type))}</span>"
+                if threat_type else ""
+            )
+
+            def _statement_cards(statements) -> str:
+                return "".join(
+                    "<div class='ev-card'><span class='ev-idx'>" + str(idx) + "</span>"
+                    "<div class='ev-body'><p class='ev-text'>" + html.escape(st.text) + "</p>"
+                    "</div></div>"
+                    for idx, st in enumerate(statements, start=1)
                 )
-                + "</div></div>"
-                for index, st in enumerate(report.key_evidence, start=1)
-            ) or "<p class='muted'>本次报告不含关键证据条目。</p>"
+
+            def _derive_fallback_chain(rep) -> list[dict[str, Any]]:
+                """Project legacy reports without native attack_chain onto a
+                scenario Kill-Chain skeleton so observed vs missing stages are
+                immediately visible as a flowchart."""
+
+                ttype = str(getattr(rep.verdict, "threat_type", "") or "unknown")
+                is_benign = rep.verdict.level.value in ("benign", "likely_benign")
+                if ttype == "data_exfiltration":
+                    stages = [
+                        ("初始进入", ("ssh", "登录", "入口", "下载", "投递", "来源", "上传")),
+                        ("敏感发现", ("发现", "扫描", "探测", "枚举", "discovery")),
+                        ("文件读取", ("读取", "敏感", "access", "open", "密钥", "数据库")),
+                        ("打包暂存", ("打包", "压缩", "归档", "暂存", "tar", "zip", "staging")),
+                        ("外传通道", ("外传", "上传", "外联", "dns", "http", "bytes", "发送", "传输")),
+                        ("基线核验", ("基线", "正常", "维护", "备份", "业务")),
+                    ]
+                elif ttype == "ransomware":
+                    stages = [
+                        ("初始进入", ("ssh", "登录", "入口", "下载", "投递", "来源")),
+                        ("恶意执行", ("执行", "启动", "进程", "bash", "root", "euid")),
+                        ("批量加密", ("加密", "重命名", "改写", "熵", "批量", "目录")),
+                        ("破坏备份", ("备份", "快照", "删除", "停止服务", "vss", "snapshot")),
+                        ("勒索影响", ("勒索", "ransom", "中断", "破坏")),
+                        ("基线核验", ("基线", "轮转", "维护", "备份", "业务")),
+                    ]
+                else:
+                    stages = [
+                        ("初始进入", ("ssh", "sshd", "登录", "入口", "投递", "下载", "落地来源", "来源")),
+                        ("文件落地", ("文件", "写入", "创建", "落地", "替换", "修改")),
+                        ("进程执行", ("执行", "进程", "启动", "bash", "root", "euid", "pid", "父子")),
+                        ("持久化驻留", ("持久化", "systemd", "service", "服务", "自启", "cron", "启用")),
+                        ("外联通信", ("外联", "连接", "443", "端口", "心跳", "socket", "网络", "端点", "c2")),
+                        ("远控指令", ("远控", "指令", "命令", "sh", "id", "uname", "交互", "shell")),
+                        ("横向与影响", ("横向", "跨主机", "其他主机", "扩散", "影响范围", "外传")),
+                    ]
+
+                # Prefer specific key_evidence first and skip generic multi-domain query summaries.
+                raw_pool = list(rep.key_evidence or []) + list(rep.current_situation or []) + list(rep.affected_scope or [])
+                evidence_pool = [
+                    st for st in raw_pool
+                    if "均已执行并返回结果" not in st.text and "类活动查询" not in st.text
+                ] or raw_pool
+                counter_pool = list(rep.counter_evidence or [])
+                gaps_pool = list(rep.unresolved_questions or []) + [pages.display_summary(x) for x in (rep.limitations or [])]
+                used_texts: set[str] = set()
+
+                out: list[dict[str, Any]] = []
+                for idx, (stage_name, kws) in enumerate(stages, start=1):
+                    matched_ev = [
+                        st for st in evidence_pool
+                        if any(kw in st.text.lower() for kw in kws)
+                    ]
+                    matched_ev.sort(key=lambda st: (st.text in used_texts, -sum(1 for kw in kws if kw in st.text.lower())))
+                    matched_ce = [
+                        st for st in counter_pool
+                        if any(kw in st.text.lower() for kw in kws)
+                    ]
+                    matched_gap = next(
+                        (g for g in gaps_pool if any(kw in g.lower() for kw in kws)),
+                        None,
+                    )
+                    if is_benign and matched_ce:
+                        st = matched_ce[0]
+                        used_texts.add(st.text)
+                        out.append({
+                            "step_id": f"ac-{idx:02d}", "stage": stage_name,
+                            "status": "benign_explained", "summary": st.text,
+                            "supporting_refs": list(st.supporting_refs),
+                        })
+                    elif matched_ev:
+                        st = matched_ev[0]
+                        used_texts.add(st.text)
+                        refs = list(dict.fromkeys(r for item in matched_ev[:2] for r in item.supporting_refs))
+                        out.append({
+                            "step_id": f"ac-{idx:02d}", "stage": stage_name,
+                            "status": "benign_explained" if is_benign else "observed",
+                            "summary": st.text,
+                            "supporting_refs": refs,
+                        })
+                    else:
+                        out.append({
+                            "step_id": f"ac-{idx:02d}", "stage": stage_name,
+                            "status": "missing",
+                            "summary": matched_gap or "本次调查未观测到该环节的直接证据",
+                            "supporting_refs": [],
+                        })
+                return out
+
+            native_chain = list(getattr(report, "attack_chain", None) or [])
+            chain_is_native = bool(native_chain)
+            chain_steps = (
+                [s.model_dump(mode="json") for s in native_chain]
+                if chain_is_native else _derive_fallback_chain(report)
+            )
+            malicious_tone = verdict_key in ("confirmed_malicious", "likely_malicious", "suspicious")
+            obs_count = sum(1 for s in chain_steps if s["status"] in ("observed", "benign_explained"))
+            inf_count = sum(1 for s in chain_steps if s["status"] == "inferred")
+            mis_count = sum(1 for s in chain_steps if s["status"] == "missing")
+            STATUS_CHIP = {
+                "observed": ("已证实", "bad" if malicious_tone else "ok"),
+                "benign_explained": ("合法解释", "ok"),
+                "inferred": ("间接推测", "warn"),
+                "missing": ("未证实", "muted"),
+            }
+            flow_parts: list[str] = []
+            for idx, step in enumerate(chain_steps, start=1):
+                st_key = step["status"]
+                chip_txt, _chip_cls = STATUS_CHIP.get(st_key, (st_key, "muted"))
+                node_cls = (
+                    f"chain-node {st_key}"
+                    + (" neutral" if st_key == "observed" and not malicious_tone else "")
+                )
+                flow_parts.append(
+                    f"<div class='{node_cls}'>"
+                    f"<div class='chain-head'><span class='chain-num'>{idx:02d}</span>"
+                    f"<span class='chain-stage'>{html.escape(step['stage'])}</span>"
+                    f"<span class='chain-status'>{html.escape(chip_txt)}</span></div>"
+                    f"<p class='chain-text'>{html.escape(str(step.get('summary') or ''))}</p>"
+                    "</div>"
+                )
+                if idx < len(chain_steps):
+                    flow_parts.append("<div class='chain-arrow' aria-hidden='true'>→</div>")
+
+            obs_color = "#dc2626" if malicious_tone else "#0f766e"
+            attack_chain_html = (
+                "<div class='report-sec'><h4><span class='bar'></span>攻击链还原流程图"
+                + (f" <span class='hint'>涉及主机：{html.escape(', '.join(report.asserted_host_refs))} · 横向可滑动</span>"
+                   if report.asserted_host_refs else " <span class='hint'>横向可滑动查看全链路</span>")
+                + "</h4>"
+                + "<div class='chain-legend'>"
+                + f"<span><i style='background:{obs_color}'></i>已证实 / 合法解释 <b>{obs_count}/{len(chain_steps)}</b></span>"
+                + (f"<span><i style='background:#d97706'></i>间接推测 <b>{inf_count}</b></span>" if inf_count else "")
+                + f"<span><i style='background:#cbd5e1;border:1px dashed #64748b'></i>未证实 / 缺失 <b>{mis_count}</b></span>"
+                + "</div>"
+                + f"<div class='chain-flow'>{''.join(flow_parts)}</div></div>"
+            ) if chain_steps else ""
+
+            key_evidence = _statement_cards(report.key_evidence) or "<p class='muted'>本次报告不含关键证据条目。</p>"
 
             limit_items = "".join(
                 f"<li>{html.escape(pages.display_summary(text))}</li>"
                 for text in report.limitations
             )
+            unresolved_items = "".join(
+                f"<li>{html.escape(text)}</li>"
+                for text in (report.unresolved_questions or [])
+            )
             counter_items = "".join(
                 f"<li>{html.escape(st.text)}</li>" for st in report.counter_evidence
+            )
+            extra_scope_html = (
+                "<div style='margin-top:8px'><b style='font-size:12px'>受影响范围补充</b>"
+                f"<div class='ev-list' style='margin-top:4px'>{_statement_cards(report.affected_scope)}</div></div>"
+            ) if (report.current_situation and report.affected_scope) else ""
+
+            boundary_summary = (
+                f"结论边界与反证（查询边界 {len(report.query_boundary_refs)} · "
+                f"反证 {len(report.counter_evidence)} · "
+                f"待核实 {len(report.unresolved_questions or [])} · "
+                f"限制 {len(report.limitations)}）"
+            )
+            boundary_html = (
+                "<details class='entry' style='margin-top:16px;padding:10px 14px;background:#fff'>"
+                f"<summary style='font-weight:600;font-size:13px;color:var(--ink)'>{html.escape(boundary_summary)}</summary>"
+                "<div style='margin-top:10px'>"
+                + extra_scope_html
+                + (f"<div style='margin-top:8px'><b style='font-size:12px'>结论限制</b><ul class='limit-list'>{limit_items}</ul></div>" if limit_items else "")
+                + (f"<div style='margin-top:8px'><b style='font-size:12px'>待核实问题</b><ul class='limit-list'>{unresolved_items}</ul></div>" if unresolved_items else "")
+                + (f"<div style='margin-top:8px'><b style='font-size:12px'>反证（不支持当前结论的观察）</b><ul class='limit-list'>{counter_items}</ul></div>" if counter_items else "")
+                + "</div></details>"
             )
 
             plan = investigation.response_plan
@@ -831,12 +1282,55 @@ def create_app(
                     a for a in plan.actions
                     if str(a.approval_class or "") not in ("", "none", "recommended")
                 ]
+
+                def _action_extras(a) -> str:
+                    rows_extra = []
+                    if getattr(a, "target_refs", None):
+                        rows_extra.append(
+                            "<div class='plan-impact'><span>处置目标</span><b class='mono'>"
+                            + html.escape(", ".join(a.target_refs)) + "</b></div>"
+                        )
+                    rows_extra.append(
+                        "<div class='plan-impact'><span>预期影响</span><b>"
+                        + html.escape(a.expected_impact or "待评估") + "</b></div>"
+                    )
+                    if getattr(a, "preconditions", None):
+                        rows_extra.append(
+                            "<div class='plan-impact'><span>前置条件</span><b>"
+                            + html.escape("；".join(a.preconditions)) + "</b></div>"
+                        )
+                    if getattr(a, "rollback_steps", None):
+                        rows_extra.append(
+                            "<div class='plan-impact'><span>回滚步骤</span><b>"
+                            + html.escape(" → ".join(a.rollback_steps)) + "</b></div>"
+                        )
+                    if getattr(a, "verification_steps", None):
+                        rows_extra.append(
+                            "<div class='plan-impact'><span>验证步骤</span><b>"
+                            + html.escape(" → ".join(a.verification_steps)) + "</b></div>"
+                        )
+                    return "".join(rows_extra)
+
+                risk_notes = []
+                if getattr(plan, "missing_context", None):
+                    risk_notes.append(
+                        "<li><b>缺失上下文：</b>" + html.escape("；".join(plan.missing_context)) + "</li>"
+                    )
+                if getattr(plan, "residual_risk", None):
+                    risk_notes.append(
+                        "<li><b>残余风险：</b>" + html.escape("；".join(plan.residual_risk)) + "</li>"
+                    )
+
+                plan_summary = (
+                    f"处置建议（{pages.PLAN_STATUS_ZH.get(plan.status, plan.status)} · "
+                    f"共 {len(plan.actions)} 项动作"
+                    + (f" · {len(needs_approval)} 项需审批" if needs_approval else "")
+                    + "）"
+                )
                 plan_html = (
-                    "<div class='report-sec plan-section'>"
-                    "<h4><span class='bar'></span>处置方案"
-                    + f" <span class='pill {'warn' if needs_approval else 'info'}'>"
-                    + html.escape(pages.PLAN_STATUS_ZH.get(plan.status, plan.status)) + "</span></h4>"
-                    + "<div class='plan-list'>"
+                    "<details class='entry' style='margin-top:10px;padding:10px 14px;background:#fff'>"
+                    f"<summary style='font-weight:600;font-size:13px;color:var(--ink)'>{html.escape(plan_summary)}</summary>"
+                    "<div class='plan-list' style='margin-top:10px'>"
                     + "".join(
                         "<div class='plan-card" + (" lead" if a in needs_approval else "") + "'>"
                         + "<div class='plan-head'><span class='plan-idx'>" + str(index) + "</span>"
@@ -844,44 +1338,34 @@ def create_app(
                         + "<span class='pill info'>"
                         + html.escape(pages.approval_class_zh(a.approval_class)) + "</span></div>"
                         + f"<p class='plan-why'>{html.escape(a.rationale or '')}</p>"
-                        + "<div class='plan-impact'><span>预期影响</span><b>"
-                        + html.escape(a.expected_impact or "待评估") + "</b></div></div>"
+                        + _action_extras(a) + "</div>"
                         for index, a in enumerate(plan.actions, start=1)
                     )
                     + "</div>"
-                    + f"<div class='plan-foot'>共 {len(plan.actions)} 项动作"
-                    + (f" · 其中 {len(needs_approval)} 项需人工审批" if needs_approval else "")
-                    + " · 本系统不自动执行生产处置动作</div>"
-                    + "</div>"
+                    + (f"<ul class='limit-list'>{''.join(risk_notes)}</ul>" if risk_notes else "")
+                    + "<div class='plan-foot'>本系统不自动执行生产处置动作</div>"
+                    + "</details>"
                 )
 
             report_html = (
-                "<div class='card' style='margin-top:16px'>"
+                "<div class='card'>"
                 + "<div class='verdict-hero " + hero_tone + "'>"
                 + "<div><span class='vh-label'>研判结论</span>"
                 + f"<span class='vh-level {verdict_key}'>{html.escape(verdict_zh)}</span></div>"
                 + "<div class='vh-side'>"
+                + threat_badge
                 + f"<span class='pill {pub_tone}'>{html.escape(pub_label)}</span>"
-                + f"<span class='hint mono'>{html.escape(report.report_id)}</span>"
                 + (f"<a class='btn ghost small' href='/api/runs/{html.escape(run_id)}/report.md'>导出报告</a>"
                    if report.key_evidence else "")
                 + "</div></div>"
                 + fallback
                 + "<div class='report-sec'><h4><span class='bar'></span>结论摘要</h4>"
                 + f"<p class='lead-text'>{html.escape(report.executive_summary)}</p></div>"
+                + attack_chain_html
                 + "<div class='report-sec'><h4><span class='bar'></span>关键证据"
-                + f" <span class='hint'>{len(report.key_evidence)} 条 · 点击引用可回溯原始返回</span></h4>"
+                + f" <span class='hint'>{len(report.key_evidence)} 条</span></h4>"
                 + f"<div class='ev-list'>{key_evidence}</div></div>"
-                + "<div class='report-sec'><h4><span class='bar'></span>结论边界</h4>"
-                + "<div class='stat-row'>"
-                + f"<div class='stat'><b>{len(report.query_boundary_refs)}</b><small>查询边界</small></div>"
-                + f"<div class='stat'><b>{len(report.counter_evidence)}</b><small>反证</small></div>"
-                + f"<div class='stat'><b>{len(report.limitations)}</b><small>限制</small></div>"
-                + "</div>"
-                + (f"<ul class='limit-list'>{limit_items}</ul>" if limit_items else "")
-                + (f"<h4><span class='bar'></span>反证（不支持当前结论的观察）</h4>"
-                   f"<ul class='limit-list'>{counter_items}</ul>" if counter_items else "")
-                + "</div>"
+                + boundary_html
                 + plan_html
                 + "</div>"
             )
@@ -899,21 +1383,35 @@ def create_app(
                 f"{html.escape(pages.VERDICT_ZH.get(key, key))}</span>"
                 f" <span class='pill muted'>{html.escape(pages.PUBLICATION_ZH.get(report.publication_status, report.publication_status))}</span>"
             )
+        ds_id = getattr(investigation, "reference_dataset_id", "") or ""
+        ds_label = pages.dataset_zh(ds_id) if ds_id else "历史告警"
+        ds_href = (
+            f"/workbench/events/ref%3A{html.escape(ds_id)}"
+            if ds_id else f"/workbench/events/alert%3A{html.escape(run_id)}"
+        )
+        dur_sec = None
+        if run.started_at and run.completed_at:
+            dur_sec = max(0.0, (run.completed_at - run.started_at).total_seconds())
+        elif trajectory.totals.get("duration_ms"):
+            dur_sec = float(trajectory.totals["duration_ms"]) / 1000.0
+        dur_text = (
+            f"{dur_sec / 60:.1f}m" if dur_sec is not None and dur_sec >= 60
+            else (f"{dur_sec:.1f}s" if dur_sec is not None else "—")
+        )
         metrics = (
-            "<div class='card'><h2>案件档案</h2>"
-            + f"<div class='metric'><small>当前结论</small><b>{verdict_chip}</b></div>"
-            f"<div class='metric'><small>运行</small><b class='mono'>{html.escape(run_id)}</b></div>"
-            f"<div class='metric'><small>案件</small><b class='mono'>{html.escape(trajectory.case_id)}</b></div>"
-            f"<div class='metric'><small>状态</small><b>{html.escape(pages.STATUS_ZH.get(status, status))}</b></div>"
-            "<div class='metric'><small>轮次 / 事件</small><b data-metric='rounds'>"
-            + str(len(trajectory.rounds)) + " / " + str(trajectory.totals.get("events", 0))
-            + "</b></div>"
-            + f"<div class='metric' style='display:none'><small>事件</small>"
-            f"<b data-metric='events'>{trajectory.totals.get('events', 0)}</b></div>"
-            "<div class='metric'><small>重试</small><b>" + str(trajectory.totals.get("retries", 0)) + "</b></div>"
-            + "<div class='metric'><small>Token（输入 / 输出）</small><b data-metric='tokens'>"
-            + html.escape(fmt_token_pair(trajectory.totals.get("token_usage", {})))
-            + "</b></div></div>"
+            "<div style='display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px'>"
+            "<a class='btn ghost small' href='/workbench'>← 返回调查中心</a>"
+            f"<a class='btn ghost small' href='/api/runs/{html.escape(run_id)}/trace'>运行轨迹 JSON</a>"
+            f"{verdict_chip}"
+            f"<a style='font-weight:600;font-size:13px' href='{ds_href}'>{html.escape(ds_label)}</a>"
+            f"<span class='muted' style='font-size:12px'>状态 <b>{html.escape(pages.STATUS_ZH.get(status, status))}</b></span>"
+            "<span class='muted mono' style='font-size:12px;margin-left:auto'>"
+            f"<b data-metric='rounds'>{len(trajectory.rounds)} 轮</b> · {html.escape(dur_text)} · "
+            f"Token <b data-metric='tokens'>{html.escape(fmt_token_pair(trajectory.totals.get('token_usage', {})))}</b>"
+            f" · 重试 {trajectory.totals.get('retries', 0)}"
+            "</span>"
+            f"<span style='display:none' data-metric='events'>{trajectory.totals.get('events', 0)}</span>"
+            "</div>"
         )
 
         error_event = None
@@ -938,8 +1436,12 @@ def create_app(
 
         banner = ""
         if status == "awaiting_approval":
-            banner = ("<div class='banner violet'>⏸ 处置方案等待人工审批 · "
-                      "下方流程中可直接决策</div>")
+            if inline_approval:
+                banner = ("<div class='banner violet'>⏸ 处置方案等待人工审批 · "
+                          "下方流程中可直接决策</div>")
+            else:
+                banner = ("<div class='banner violet'>⏸ 处置方案等待人工审批 · "
+                          "当前页面未配置审批功能</div>")
         elif status == "failed":
             banner = (
                 "<div class='banner red' style='align-items:flex-start;flex-direction:column;gap:6px'>"
@@ -963,13 +1465,13 @@ def create_app(
         # Pipeline bar carries the stage order + per-stage state so the live
         # stream can advance it (done / current / upcoming).
         stages = [("intake", "接入"), ("plan", "规划"), ("execute", "执行"), ("gate", "证据门"),
-                  ("compose", "报告"), ("advise", "处置"), ("approve", "审批"), ("done", "完成")]
+                  ("compose", "报告"), ("advise", "处置"), ("done", "完成")]
         reached = stage_reached(run.stage) or current_node(run)
         # The live stream reports run *stages*, the bar is indexed by pipeline
         # *nodes*: publish the mapping so the client can advance it correctly.
         stage_node_map = {
             "queued": "intake", "initializing": "intake", "investigating": "execute",
-            "judgment": "gate", "reporting": "compose", "approval": "approve",
+            "judgment": "gate", "reporting": "compose", "approval": "advise",
             "response_advisory": "advise", "publishing": "done", "published": "done",
             "advised": "done",
         }
@@ -1012,6 +1514,13 @@ def create_app(
             )
 
         snapshot_last_seq = max((e.sequence for e in investigation.events), default=0)
+        conversation = project_conversation(investigation.events, run_status=status)
+        conversation_note = (
+            "<p class='muted' role='note'>当前为调查事件预览；模型与工具记录可在对话回放中查看。</p>"
+            if conversation["status"] == "recorded" else
+            "<p class='muted' role='note'>当前为调查事件预览，无法还原完整对话。"
+            "模型输入可能只保留预览或被截断；部分模型调用未保存输出正文。</p>"
+        )
         return pages.render_run(
             run_id=html.escape(run_id),
             last_seq=snapshot_last_seq,
@@ -1020,10 +1529,16 @@ def create_app(
             token_usage=trajectory.totals.get("token_usage", {}),
             status=html.escape(status),
             case_id=html.escape(trajectory.case_id),
-            rounds_html=rounds_html or "<p class='muted'>尚无轮次事件</p>",
+            rounds_html=(
+                conversation_note
+                + (rounds_html or "<p class='muted'>尚无轮次事件</p>")
+            ),
             phases_html=phases_html or "<p class='muted'>无</p>",
             knowledge_html=knowledge_html,
+            skills_html=skills_html,
+            middleware_html=middleware_html,
             report_html=report_html,
+            conversation_html="<div class='card'><p class='muted'>选择此标签后加载对话记录。</p></div>",
             metrics=metrics,
             banner=banner,
             pipeline_html=pipeline_html,
@@ -1036,7 +1551,7 @@ def create_app(
 
         return {
             "queued": "intake", "initializing": "intake", "investigating": "execute",
-            "judgment": "gate", "reporting": "compose", "approval": "approve",
+            "judgment": "gate", "reporting": "compose", "approval": "advise",
             "response_advisory": "advise", "publishing": "done", "published": "done",
             "advised": "done",
         }.get(stage, "")

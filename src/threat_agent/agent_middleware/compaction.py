@@ -125,6 +125,7 @@ class ReducerMiddleware(AgentMiddleware):
 
         reduced: list[AnyMessage] = []
         changed = False
+        reduction_detail: dict[str, Any] = {"tool_call_id": call_id}
         for message in messages:
             if (
                 isinstance(message, ToolMessage)
@@ -135,6 +136,23 @@ class ReducerMiddleware(AgentMiddleware):
                 message = _reduce_message(message, tool_name, self.reducer)
                 if message.content != before:
                     changed = True
+                    orig_chars = len(before)
+                    red_chars = len(message.content) if isinstance(message.content, str) else 0
+                    reduction_detail.update({
+                        "tool_name": tool_name,
+                        "original_chars": orig_chars,
+                        "reduced_chars": red_chars,
+                        "compression_ratio": round(red_chars / orig_chars, 4) if orig_chars > 0 else 1.0,
+                    })
+                    try:
+                        before_obj = json.loads(before)
+                        after_obj = json.loads(message.content) if isinstance(message.content, str) else None
+                        if isinstance(before_obj, dict) and isinstance(after_obj, dict):
+                            dropped = sorted(set(before_obj.keys()) - set(after_obj.keys()))
+                            if dropped:
+                                reduction_detail["dropped_top_keys"] = dropped
+                    except ValueError:
+                        pass
             reduced.append(message)
 
         if changed:
@@ -142,7 +160,7 @@ class ReducerMiddleware(AgentMiddleware):
                 MiddlewareEvent(
                     "reducer_applied",
                     tool_name=tool_name,
-                    detail={"tool_call_id": call_id},
+                    detail=reduction_detail,
                 )
             )
         if isinstance(result, Command):

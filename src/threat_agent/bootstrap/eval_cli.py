@@ -68,7 +68,25 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--suite", choices=["demo", "validation"], default="demo",
                         help="demo=数据完整度轴（L0-L3）；validation=F19 技术覆盖轴（ATT&CK 剧本）")
     parser.add_argument("--score-only", action="store_true", help="跳过执行，仅对已有 run 重打分")
+    skill_group = parser.add_mutually_exclusive_group()
+    skill_group.add_argument("--skills-dir", type=Path, default=None, help="指定调查技能目录（用于对照实验）")
+    skill_group.add_argument("--candidate", default=None, help="指定 outputs/evolution 下的候选草稿 ID")
     args = parser.parse_args(argv)
+
+    evolution_store = None
+    resolved_skills_dir: Path | None = args.skills_dir
+    if args.candidate:
+        from .skill_evolution import SkillEvolutionStore
+
+        evolution_store = SkillEvolutionStore(
+            live_skills_dir=PROJECT_ROOT / "investigation_skills",
+            evolution_root=PROJECT_ROOT / "outputs" / "evolution",
+        )
+        check = evolution_store.validate_candidate(args.candidate)
+        if not check["valid"]:
+            print("候选草稿未通过体检：" + "；".join(check["errors"]), file=sys.stderr)
+            return 1
+        resolved_skills_dir = evolution_store.candidate_skills_dir(args.candidate)
 
     output_dir = PROJECT_ROOT / "outputs" / "eval" / args.name
     settings = AppSettings.load(cli_overrides={})
@@ -96,6 +114,7 @@ def main(argv: list[str] | None = None) -> int:
             project_root=PROJECT_ROOT,
             reference_dir=output_dir / "reference",
             validation_roots=validation_roots,
+            skills_dir=resolved_skills_dir,
         )
         # 并发 worker 是多进程：线程锁挡不住并发导入。派发前同步建好参考库，
         # 避免首案撞上"导入进行中"的半成品（Unknown data profile 竞态实证）。
@@ -155,7 +174,10 @@ def main(argv: list[str] | None = None) -> int:
     report["meta"] = {
         "generated_at": __import__("datetime").datetime.now().isoformat(timespec="seconds"),
         "suite": args.suite,
+        "smoke": args.smoke or (args.score_only and len(case_by_id) == 1),
         "model": settings.judgment_model.model_name,
+        "candidate_id": args.candidate,
+        "skills_dir": str(resolved_skills_dir) if resolved_skills_dir else None,
         "expectations_note": "预期判定版本随套件文件；如调整见 .sdd 对应记录",
     }
     (output_dir / "report.json").write_text(
@@ -164,6 +186,12 @@ def main(argv: list[str] | None = None) -> int:
     (output_dir / "report.md").write_text(
         render_markdown(report, title=f"SecAgent Eval — {args.name}"), encoding="utf-8"
     )
+    if evolution_store is not None and args.candidate:
+        evolution_store.record_eval_run(
+            args.candidate,
+            eval_name=args.name,
+            report_path=str(output_dir / "report.json"),
+        )
     print(f"report: {output_dir / 'report.md'}")
     return 0
 

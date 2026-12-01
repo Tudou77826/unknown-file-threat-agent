@@ -21,9 +21,11 @@ from ..contracts import (
     ToolRuntimeContext,
 )
 from ..data_foundation.adapters import (
-    SQLiteActivityStore, SQLiteInvestigationDataAdapter,
-    SQLiteReferenceDataStore,
+    SQLiteActivityStore,
+    SQLiteReferenceDataStore, SituationalAwarenessDataAdapter,
 )
+from ..data_foundation.adapters.alert_store import SQLiteAlertStore
+from ..data_foundation.adapters.unified_investigation_data import SQLiteUnifiedInvestigationDataAdapter
 from ..data_foundation.application import initialize_reference_demo, reference_activity_store_path
 from ..data_foundation.ports import InvestigationDataPort
 from ..judgment import (
@@ -45,7 +47,7 @@ from ..knowledge import (
 from ..knowledge.adapters.attack_corpus import AttackCorpusSupplier
 from ..knowledge.adapters.routing import RoutingSupplier
 from ..response_advisory import ResponseGraph, StructuredResponsePlanner
-from ..response_advisory.adapters import ReferenceResponseContextAdapter
+from ..response_advisory.adapters import EntityResponseContextAdapter, ReferenceResponseContextAdapter
 from .settings import (
     AppSettings,
     PROJECT_ROOT,
@@ -75,17 +77,16 @@ CASE_STORIES = {
     },
     "c2-benign-reference": {
         "badge": "预置对照 · 测试环境",
-        "title": "监控程序表现出相似行为，但完整数据证明它是批准的合法软件",
-        "lead": "安全设备最初只发现 /opt/vendor/monitor-agent 这个未知 ELF。完整事件显示，它由 systemd 正常启动，只访问批准的厂商端点，并具有可信软件包来源。",
+        "title": "监控任务也会启动服务、执行命令并定期外联",
+        "lead": "安全设备最初只发现 /opt/vendor/monitor-agent 这个未知 ELF。回放记录了服务启动、运行状态采集和网络连接，需核对这些行为的实际关联。",
         "asset": "monitoring-test-02",
         "asset_meta": "监控验证系统 · 低关键度资产",
-        "risk": "未发现恶意活动，行为与批准的监控服务一致",
-        "scope": "软件签名、仓库来源与 CMDB 端点基线均已完成核验",
+        "risk": "需区分健康检查与远程指令执行",
+        "scope": "回放范围覆盖主机进程、服务和网络活动",
         "steps": [
             ("03:20", "服务启动", "systemd 启动 vendor-monitor 守护进程"),
             ("03:20", "健康检查", "程序调用 uptime 获取主机运行状态"),
-            ("03:21", "监控心跳", "周期连接批准的厂商监控服务"),
-            ("03:25", "身份核验", "软件包签名、可信仓库和 CMDB 基线共同完成反证"),
+            ("03:21", "监控心跳", "重复连接监控端点"),
         ],
     },
 }
@@ -139,6 +140,12 @@ def localize_verdict(judgment) -> None:
     judgment.verdict.summary = VERDICT_SUMMARY_ZH.get(level, judgment.verdict.summary)
 
 
+def _check_stopped(stop_event) -> None:
+    from .middleware_runtime import check_run_stopped
+
+    check_run_stopped(stop_event)
+
+
 class ObservableReportComposer:
     """Emit workflow events around draft composition and rejudgment.
 
@@ -146,9 +153,10 @@ class ObservableReportComposer:
     latency like the planning loop does — otherwise run-level token totals
     silently omit the heaviest single call."""
 
-    def __init__(self, delegate, emit: EventSink):
+    def __init__(self, delegate, emit: EventSink, stop_event=None):
         self.delegate = delegate
         self.emit = emit
+        self.stop_event = stop_event
         self.model_name = getattr(delegate, "model_name", "unknown")
         # publish_investigation_report routes on this attribute; the wrapper
         # stays transparent so both pipelines flow through unchanged.
@@ -160,36 +168,98 @@ class ObservableReportComposer:
         return {k: int(v) for k, v in meta.items() if isinstance(v, (int, float))}
 
     def compose_draft(self, state):
+        _check_stopped(self.stop_event)
         self.emit("thinking", "研判模型正在综合证据并形成报告草稿", {
             "node": "compose",
             "query_count": len(state.tool_ledger.query_results),
             "activity_count": len(state.tool_ledger.authorized_activity_refs),
         })
-        return self.delegate.compose_draft(state)
+        result = self.delegate.compose_draft(state)
+        _check_stopped(self.stop_event)
+        return result
+
+    @staticmethod
+    def _verdict_level(obj) -> str | None:
+        verdict = getattr(obj, "verdict", None)
+        level = getattr(verdict, "level", None)
+        return getattr(level, "value", level)
+
+    @staticmethod
+    def _issue_summaries(issues) -> list[dict[str, Any]]:
+        return [
+            {
+                "code": getattr(issue, "code", ""),
+                "message": str(getattr(issue, "message", ""))[:240],
+                **(
+                    {"invalid_refs": list(getattr(issue, "invalid_refs", []))}
+                    if getattr(issue, "invalid_refs", None)
+                    else {}
+                ),
+            }
+            for issue in (issues or [])
+        ]
 
     def rejudge(self, state, previous_draft, issues, *, attempt):
-        self.emit("thinking", f"研判模型正在按授权证据白名单重新研判（第 {attempt} 次）", {
+        _check_stopped(self.stop_event)
+        prev_verdict = self._verdict_level(previous_draft)
+        self.emit("gate", f"研判模型正在按授权证据白名单重新研判（第 {attempt} 次）", {
             "node": "gate",
+            "action": "rejudge",
             "attempt": attempt,
+            "previous_verdict": prev_verdict,
             "issue_codes": sorted({issue.code for issue in issues}),
+            "issues": self._issue_summaries(issues),
         })
-        return self.delegate.rejudge(state, previous_draft, issues, attempt=attempt)
+        result = self.delegate.rejudge(state, previous_draft, issues, attempt=attempt)
+        _check_stopped(self.stop_event)
+        self.emit("gate", f"重新研判完成（第 {attempt} 次）", {
+            "node": "gate",
+            "action": "rejudge_result",
+            "attempt": attempt,
+            "previous_verdict": prev_verdict,
+            "new_verdict": self._verdict_level(result),
+        })
+        return result
 
     def synthesize(self, state, catalog):
+        _check_stopped(self.stop_event)
         self.emit("thinking", "结案研判：综合调查结论、依据、反证与存疑（一次判断调用）", {
             "node": "compose",
             "query_count": len(state.tool_ledger.query_results),
             "activity_count": len(state.tool_ledger.authorized_activity_refs),
         })
-        return self.delegate.synthesize(state, catalog)
+        result = self.delegate.synthesize(state, catalog)
+        _check_stopped(self.stop_event)
+        return result
 
     def rejudge_judgment(self, state, judgment, catalog, issues, *, attempt):
-        self.emit("thinking", f"结案判断单元级重判（第 {attempt} 次，仅修正问题单元）", {
+        _check_stopped(self.stop_event)
+        prev_verdict = self._verdict_level(judgment)
+        self.emit("gate", f"结案判断单元级重判（第 {attempt} 次，仅修正问题单元）", {
             "node": "gate",
+            "action": "rejudge",
             "attempt": attempt,
+            "previous_verdict": prev_verdict,
             "issue_codes": sorted({issue.code for issue in issues}),
+            "issues": self._issue_summaries(issues),
         })
-        return self.delegate.rejudge_judgment(state, judgment, catalog, issues, attempt=attempt)
+        result = self.delegate.rejudge_judgment(state, judgment, catalog, issues, attempt=attempt)
+        _check_stopped(self.stop_event)
+        self.emit("gate", f"结案判断单元级重判完成（第 {attempt} 次）", {
+            "node": "gate",
+            "action": "rejudge_result",
+            "attempt": attempt,
+            "previous_verdict": prev_verdict,
+            "new_verdict": self._verdict_level(result),
+        })
+        return result
+
+    def review_judgment(self, state, draft):
+        _check_stopped(self.stop_event)
+        self.emit("thinking", "辅助核对报告说法与实际查询范围", {"node": "gate"})
+        result = self.delegate.review_judgment(state, draft)
+        _check_stopped(self.stop_event)
+        return result
 
 
 class ObservableReportPublisher:
@@ -200,15 +270,35 @@ class ObservableReportPublisher:
         self.emit = emit
         self._verdict_emitted = False
 
+    @staticmethod
+    def _cited_refs(report) -> list[str]:
+        refs: set[str] = set()
+        verdict = getattr(report, "verdict", None)
+        if verdict is not None:
+            refs.update(getattr(verdict, "supporting_refs", None) or [])
+            refs.update(getattr(verdict, "contradicting_refs", None) or [])
+        for field in ("key_evidence", "counter_evidence", "current_situation", "affected_scope"):
+            for item in getattr(report, field, None) or []:
+                refs.update(getattr(item, "supporting_refs", None) or [])
+        return sorted(str(ref) for ref in refs if ref)
+
     def publish(self, state, draft, *, publication_status):
         report = self.delegate.publish(state, draft, publication_status=publication_status)
         level = report.verdict.level.value
+        authorized_refs = sorted(str(ref) for ref in (state.tool_ledger.authorized_activity_refs or []))
+        cited_refs = self._cited_refs(report)
+        authorized_set = set(authorized_refs)
+        uncited_count = len(authorized_set - set(cited_refs))
         self.emit("report", "正式调查报告已发布" if publication_status == "grounded" else "已发布证据不足兜底报告", {
             "node": "compose",
             "report_id": report.report_id,
             "publication_status": publication_status,
             "verdict": level,
             "rejudgments_used": state.budget.report_rejudgments_used,
+            "authorized_activity_count": len(authorized_refs),
+            "authorized_activity_refs": authorized_refs,
+            "cited_refs": cited_refs,
+            "uncited_activity_count": uncited_count,
         })
         if not self._verdict_emitted:
             self._verdict_emitted = True
@@ -224,12 +314,14 @@ class ObservableReportPublisher:
 
 
 class ObservableResponsePlanner:
-    def __init__(self, delegate, emit: EventSink):
+    def __init__(self, delegate, emit: EventSink, stop_event=None):
         self.delegate = delegate
         self.emit = emit
+        self.stop_event = stop_event
         self._response_emitted = False
 
     def propose(self, judgment, knowledge, validation_errors, response_context=None):
+        _check_stopped(self.stop_event)
         self.emit("thinking", "处置模型正在结合研判结果与资产上下文生成建议", {
             "node": "advise",
             "verdict": judgment.verdict.level.value,
@@ -239,6 +331,7 @@ class ObservableResponsePlanner:
         proposal = self.delegate.propose(
             judgment, knowledge, validation_errors, response_context
         )
+        _check_stopped(self.stop_event)
         duration_ms = round((time.perf_counter() - started) * 1000, 3)
         if not self._response_emitted:
             self._response_emitted = True
@@ -282,6 +375,7 @@ class ReferenceRunAssembly:
         dataset_id: str | None = None,
         dataset_version: str | None = None,
         profile=None,
+        checkpointer=None,
     ):
         self.graph = graph
         self.state = state
@@ -291,10 +385,16 @@ class ReferenceRunAssembly:
         self.dataset_version = dataset_version
         self.profile = profile
         self.run_id = run_id
+        self.checkpointer = checkpointer
 
     def close(self) -> None:
-        if self.activity_store is not None:
-            self.activity_store.close()
+        try:
+            connection = getattr(self.checkpointer, "conn", None)
+            if connection is not None:
+                connection.close()
+        finally:
+            if self.activity_store is not None:
+                self.activity_store.close()
 
 
 def assemble_investigation_run(
@@ -308,16 +408,31 @@ def assemble_investigation_run(
     response_context_port=None,
     visible_sources=None,
     investigation_data: InvestigationDataPort | None = None,
+    stop_event=None,
+    skills_dir: Path | None = None,
 ) -> ReferenceRunAssembly:
     """Settings-only assembly of the middleware runtime for one investigation
     state — shared by reference-dataset runs and real alert runs."""
 
+    _check_stopped(stop_event)
     emit = emit or (lambda _kind, _message, _details=None: None)
+    # Both alert and reference runs enter here; use the same configured limits.
+    state.budget.max_iterations = settings.judgment_budget.max_iterations
+    state.budget.max_tool_calls = settings.judgment_budget.max_tool_calls
+    state.budget.max_report_rejudgments = settings.judgment_budget.max_report_rejudgments
     if investigation_data is None:
         if activity_store is None:
             raise ValueError("An activity store or investigation data adapter is required")
-        investigation_data = SQLiteInvestigationDataAdapter(
-            activity_store, visible_sources=visible_sources
+        def query_local_alerts(query):
+            alert_store = SQLiteAlertStore(activity_store.path)
+            try:
+                return alert_store.query_alerts(query)
+            finally:
+                alert_store.close()
+
+        investigation_data = SituationalAwarenessDataAdapter(
+            SQLiteUnifiedInvestigationDataAdapter(activity_store, visible_sources=visible_sources),
+            alerts=query_local_alerts,
         )
     elif visible_sources is not None:
         raise ValueError("Data profile visibility must be configured on the injected adapter")
@@ -359,9 +474,9 @@ def assemble_investigation_run(
             report_model, emit, tenant_id=tenant_id, memory_store=memory_store
         )
         report_prompt_version = None
-    report_composer = ObservableReportComposer(report_delegate, emit)
+    report_composer = ObservableReportComposer(report_delegate, emit, stop_event)
     response_planner = ObservableResponsePlanner(
-        StructuredResponsePlanner(response_model, emit), emit
+        StructuredResponsePlanner(response_model, emit), emit, stop_event
     )
     publisher_kwargs = {"prompt_version": report_prompt_version} if report_prompt_version else {}
     report_publisher = ObservableReportPublisher(
@@ -397,28 +512,36 @@ def assemble_investigation_run(
         emit=emit,
         context_window_tokens=settings.judgment_model.context_window_tokens,
         recursion_limit=settings.graph.recursion_limit,
+        stop_event=stop_event,
+        skills_dir=skills_dir,
     )
     response_graph = ResponseGraph(
         response_planner,
         knowledge_service=build_knowledge_service(settings),
-        response_context_port=response_context_port,
+        response_context_port=response_context_port or EntityResponseContextAdapter(investigation_data),
         max_iterations=settings.response_budget.max_iterations,
         recursion_limit=settings.graph.recursion_limit,
     )
-    graph = CaseGraph(
-        judgment_stage,
-        checkpointer=create_configured_checkpointer(
-            settings.checkpoint.backend, settings.checkpoint.path
-        ),
-        response_graph=response_graph,
-        recursion_limit=settings.graph.recursion_limit,
+    checkpointer = create_configured_checkpointer(
+        settings.checkpoint.backend, settings.checkpoint.path, stop_event=stop_event
     )
+    try:
+        graph = CaseGraph(
+            judgment_stage, checkpointer=checkpointer, response_graph=response_graph,
+            recursion_limit=settings.graph.recursion_limit,
+        )
+    except Exception:
+        connection = getattr(checkpointer, "conn", None)
+        if connection is not None:
+            connection.close()
+        raise
     return ReferenceRunAssembly(
         graph=graph,
         state=state,
         tenant_id=tenant_id,
         activity_store=activity_store,
         run_id=run_id,
+        checkpointer=checkpointer,
     )
 
 
@@ -433,50 +556,45 @@ def assemble_reference_run(
     emit: EventSink | None = None,
     run_id: str,
     trace_handler=None,
+    stop_event=None,
+    activity_store_path: Path | None = None,
+    investigation_data: InvestigationDataPort | None = None,
 ) -> ReferenceRunAssembly:
     emit = emit or (lambda _kind, _message, _details=None: None)
     dataset_version = dataset_version or settings.demo.dataset_version
     profile = store.get_profile(dataset_id, dataset_version, profile_id)
     raw = store.get_case_input(dataset_id, dataset_version, case_id)
-    state = initialize_state(
-        raw, lookback_hours=settings.application.investigation_lookback_hours
-    )
-    state.budget.max_iterations = settings.judgment_budget.max_iterations
-    state.budget.max_tool_calls = settings.judgment_budget.max_tool_calls
-    state.budget.max_report_rejudgments = settings.judgment_budget.max_report_rejudgments
-    state.raw_input["run_id"] = run_id
-
-    profile = store.get_profile(dataset_id, dataset_version, profile_id)
-    raw = store.get_case_input(dataset_id, dataset_version, case_id)
-    state = initialize_state(
-        raw, lookback_hours=settings.application.investigation_lookback_hours
-    )
-    state.budget.max_iterations = settings.judgment_budget.max_iterations
-    state.budget.max_tool_calls = settings.judgment_budget.max_tool_calls
-    state.budget.max_report_rejudgments = settings.judgment_budget.max_report_rejudgments
+    state = initialize_state(raw)
     state.raw_input["run_id"] = run_id
     settings.require_models()
     # create_agent executes tool calls on worker threads; the activity store
     # must accept sequential cross-thread use (same posture as the test
     # harness and the runtime store).
-    activity_store = SQLiteActivityStore(
-        reference_activity_store_path(store.path, dataset_id), check_same_thread=False
+    activity_store = (
+        SQLiteActivityStore(
+            activity_store_path or reference_activity_store_path(store.path, dataset_id), check_same_thread=False
+        )
+        if investigation_data is None else None
     )
-    assembly = assemble_investigation_run(
-        activity_store,
-        state=state,
-        settings=settings,
-        emit=emit,
-        run_id=run_id,
-        trace_handler=trace_handler,
-        response_context_port=ReferenceResponseContextAdapter(
-            store,
-            dataset_id=dataset_id,
-            dataset_version=dataset_version,
-            profile=profile,
-        ),
-        visible_sources=set(profile.visible_sources),
-    )
+    try:
+        assembly = assemble_investigation_run(
+            activity_store,
+            state=state,
+            settings=settings,
+            emit=emit,
+            run_id=run_id,
+            trace_handler=trace_handler,
+            stop_event=stop_event,
+            response_context_port=(ReferenceResponseContextAdapter(
+                store, dataset_id=dataset_id, dataset_version=dataset_version, profile=profile,
+            ) if activity_store_path is None and investigation_data is None else None),
+            visible_sources=None if activity_store_path is not None or investigation_data is not None else set(profile.visible_sources),
+            investigation_data=investigation_data,
+        )
+    except Exception:
+        if activity_store is not None:
+            activity_store.close()
+        raise
     assembly.dataset_id = dataset_id
     assembly.dataset_version = dataset_version
     assembly.profile = profile
@@ -505,6 +623,9 @@ def run_demo_profile(
     emit: EventSink | None = None,
     run_id: str | None = None,
     trace_handler=None,
+    stop_event=None,
+    activity_store_path: Path | None = None,
+    investigation_data: InvestigationDataPort | None = None,
 ) -> ProfileComparisonItem:
     emit = emit or (lambda _kind, _message, _details=None: None)
     dataset_version = dataset_version or settings.demo.dataset_version
@@ -527,6 +648,9 @@ def run_demo_profile(
         emit=emit,
         run_id=effective_run_id,
         trace_handler=trace_handler,
+        stop_event=stop_event,
+        activity_store_path=activity_store_path,
+        investigation_data=investigation_data,
     )
     try:
         state = assembly.state
@@ -657,6 +781,7 @@ def build_all_comparisons(settings: AppSettings) -> dict[str, DemoComparisonRead
             store,
             project_root=PROJECT_ROOT,
             tenant_id=settings.application.default_tenant,
+            import_activities=False,
         )
         return {
             dataset_id: run_demo_comparison(store=store, dataset_id=dataset_id, settings=settings)
@@ -689,6 +814,8 @@ def main() -> None:
     if args.serve:
         import uvicorn
 
+        from .eval_workbench import EvalOverviewService
+        from .skill_tools import build_skills_overview
         from .workbench_bindings import (
             build_alert_intake,
             build_approval_service,
@@ -701,9 +828,6 @@ def main() -> None:
         )
 
         run_service = build_run_service(settings, project_root=PROJECT_ROOT)
-        # The data plane with alert capability arrives with the situational-
-        # awareness integration; until then build_alert_intake returns None and
-        # the manual intake channel keeps working unchanged.
         alert_intake = build_alert_intake(settings, run_service, None)
         app = create_app(
             InMemoryCaseReadStore(),
@@ -718,6 +842,8 @@ def main() -> None:
             build_settings_overview(settings),
             build_model_service_settings(settings, project_root=PROJECT_ROOT),
             alert_intake=alert_intake,
+            skills_overview=build_skills_overview(PROJECT_ROOT / "investigation_skills"),
+            eval_service=EvalOverviewService(PROJECT_ROOT / "outputs" / "eval"),
         )
         poller = None
         if alert_intake is not None:

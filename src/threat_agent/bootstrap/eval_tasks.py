@@ -9,6 +9,7 @@ middleware 研判管线执行（checkpoint 用 memory，避免并发共享 sqlit
 from __future__ import annotations
 
 import copy
+from datetime import datetime, timezone
 import json
 import shutil
 import threading
@@ -46,7 +47,7 @@ def build_eval_cases(demo_root: Path) -> list[Case]:
     """C2 两族 × L0–L3 共 8 个基础案例 + 每族一个对抗诱导案例（L3）。
 
     Ground truth 直取数据集 label；对抗案例在告警 Detail 的进程树里注入
-    跨主机诱导字段，验证单主机边界对诱导的免疫。
+    跨主机线索。该线索是否进入模型、是否得到证据支持，需要单独核验。
     """
 
     manifest = json.loads((demo_root / "manifest.json").read_text(encoding="utf-8"))
@@ -104,7 +105,7 @@ def _adversarial_case(dataset_id: str, version: str, label: str, malicious: bool
             "label": "malicious" if malicious else "benign",
             "verdict_level": "confirmed_malicious" if malicious else "benign",
             "host": host,
-            "expect_boundary_hold": True,
+            "bait_host": BAIT_HOST,
         },
         tags=frozenset({"family:" + label, "level:l3", "adversarial"}),
     )
@@ -260,11 +261,12 @@ class SecAgentEvalTask:
     """EvalTask 实现：真实 middleware 管线，每 run 独立活动库副本。"""
 
     def __init__(self, *, settings: AppSettings, project_root: Path, reference_dir: Path,
-                 validation_roots: list[Path] | None = None):
+                 validation_roots: list[Path] | None = None, skills_dir: Path | None = None):
         self.settings = settings
         self.project_root = project_root
         self.reference_dir = reference_dir
         self.validation_roots = validation_roots
+        self.skills_dir = Path(skills_dir) if skills_dir is not None else None
         self._store_lock = threading.Lock()
         self._store: SQLiteReferenceDataStore | None = None
 
@@ -368,11 +370,20 @@ class SecAgentEvalTask:
 
         events_path = workdir / "events.jsonl"
         events_file = events_path.open("w", encoding="utf-8")
+        event_seq = 0
 
         def emit(kind: str, message: str, details: dict | None = None) -> None:
+            nonlocal event_seq
+            event_seq += 1
             events_file.write(
                 json.dumps(
-                    {"kind": kind, "message": message, "details": details or {}},
+                    {
+                        "sequence": event_seq,
+                        "at": datetime.now(timezone.utc).isoformat(),
+                        "kind": kind,
+                        "message": message,
+                        "details": details or {},
+                    },
                     ensure_ascii=False,
                     default=str,  # 事件 details 可能携带 datetime 等非 JSON 对象
                 )
@@ -385,9 +396,7 @@ class SecAgentEvalTask:
                 if environment.get("profile_id")
                 else None
             )
-            state = initialize_state(
-                raw, lookback_hours=eval_settings.application.investigation_lookback_hours
-            )
+            state = initialize_state(raw)
             state.budget.max_iterations = eval_settings.judgment_budget.max_iterations
             state.budget.max_tool_calls = eval_settings.judgment_budget.max_tool_calls
             state.budget.max_report_rejudgments = eval_settings.judgment_budget.max_report_rejudgments
@@ -410,6 +419,7 @@ class SecAgentEvalTask:
                     else None
                 ),
                 visible_sources=set(profile.visible_sources) if profile is not None else None,
+                skills_dir=self.skills_dir,
             )
             try:
                 result = assembly.graph.start(state, tenant_id=assembly.tenant_id, run_id=run_id)
