@@ -299,6 +299,7 @@ def project_events_trace(
             for k in (
                 "tool_call_id", "tool_name", "original_chars", "reduced_chars",
                 "compression_ratio", "dropped_top_keys", "archive_id", "round_span",
+                "removed_messages", "estimated_tokens", "model_rounds",
                 "reason", "handle",
             ):
                 if d.get(k) is not None:
@@ -319,6 +320,11 @@ def project_events_trace(
                     }
             elif d.get("archive_id") is not None or "归档" in event_message:
                 ctx_entry["type"] = "archive"
+                tid = str(d.get("tool_call_id") or "")
+                if tid in tool_calls_by_id:
+                    tc = tool_calls_by_id[tid]
+                    tc["end_seq"] = event.sequence
+                    tc["status"] = "error" if ("拒绝" in event_message or d.get("reason")) else "success"
             else:
                 ctx_entry["type"] = "context"
             context_events.append(ctx_entry)
@@ -390,15 +396,13 @@ def project_events_trace(
         if report_event_details.get("uncited_activity_count") is not None
         else len(set(authorized_refs) - set(cited_refs))
     )
-    effective_report = report_summary or (
-        {
-            "id": report_event_details.get("report_id"),
-            "publication_status": report_event_details.get("publication_status"),
-            "verdict": report_event_details.get("verdict"),
+    effective_report = None
+    if report_summary or report_event_details:
+        effective_report = {
+            "id": (report_summary or {}).get("id") or report_event_details.get("report_id"),
+            "publication_status": (report_summary or {}).get("publication_status") or report_event_details.get("publication_status"),
+            "verdict": (report_summary or {}).get("verdict") or report_event_details.get("verdict"),
         }
-        if report_event_details
-        else None
-    )
 
     all_tool_calls = [tc for step in steps for tc in step["tool_calls"]]
     tool_error_count = sum(1 for tc in all_tool_calls if tc["status"] in {"error", "intercepted"})

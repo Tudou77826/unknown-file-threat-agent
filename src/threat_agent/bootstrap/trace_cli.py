@@ -153,15 +153,20 @@ def format_trace_summary(trace: dict[str, Any]) -> str:
     if ctx:
         lines.append("\n-- Context Events --")
         for item in ctx:
-            lines.append(
-                f"  seq={item.get('sequence')} type={item.get('type')} "
-                + (
+            if item.get("type") == "reducer_applied":
+                detail_str = (
                     f"tool={item.get('tool_name')} {item.get('original_chars')}->{item.get('reduced_chars')} "
                     f"ratio={item.get('compression_ratio')}"
-                    if item.get("type") == "reducer_applied"
-                    else str(item.get("message") or item.get("tool_name") or item.get("capture_error") or "")
                 )
-            )
+            elif item.get("type") == "archive":
+                parts = []
+                for k in ("archive_id", "round_span", "removed_messages", "estimated_tokens", "reason"):
+                    if item.get(k) is not None:
+                        parts.append(f"{k}={item[k]}")
+                detail_str = " ".join(parts) or str(item.get("message") or "")
+            else:
+                detail_str = str(item.get("message") or item.get("tool_name") or item.get("capture_error") or "")
+            lines.append(f"  seq={item.get('sequence')} type={item.get('type')} {detail_str}")
 
     gates = trace.get("gates_and_limits") or []
     if gates:

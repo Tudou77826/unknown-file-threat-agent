@@ -180,6 +180,9 @@ class ObservableReportComposer:
 
     @staticmethod
     def _verdict_level(obj) -> str | None:
+        direct = getattr(obj, "verdict_level", None)
+        if direct is not None:
+            return getattr(direct, "value", direct)
         verdict = getattr(obj, "verdict", None)
         level = getattr(verdict, "level", None)
         return getattr(level, "value", level)
@@ -189,7 +192,7 @@ class ObservableReportComposer:
         return [
             {
                 "code": getattr(issue, "code", ""),
-                "message": str(getattr(issue, "message", ""))[:240],
+                "message": str(getattr(issue, "message", ""))[:1000],
                 **(
                     {"invalid_refs": list(getattr(issue, "invalid_refs", []))}
                     if getattr(issue, "invalid_refs", None)
