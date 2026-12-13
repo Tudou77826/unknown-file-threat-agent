@@ -66,17 +66,6 @@ class SafetyNetMiddleware(AgentMiddleware):
         tool_call = request.tool_call
         tool_name = str(tool_call.get("name") or "")
         call_id = str(tool_call.get("id") or "")
-        self.on_event(
-            MiddlewareEvent(
-                "tool_chain_error",
-                tool_name=tool_name,
-                detail={
-                    "tool_call_id": call_id,
-                    "error_type": type(error).__name__,
-                    "error_message": str(error)[:300],
-                },
-            )
-        )
         payload = {
             "error": "tool_chain_failed",
             "error_type": type(error).__name__,
@@ -85,8 +74,21 @@ class SafetyNetMiddleware(AgentMiddleware):
                 "请检查参数后重试或换一种方式继续调查"
             ),
         }
+        output = json.dumps(payload, ensure_ascii=False)
+        self.on_event(
+            MiddlewareEvent(
+                "tool_chain_error",
+                tool_name=tool_name,
+                detail={
+                    "tool_call_id": call_id,
+                    "error_type": type(error).__name__,
+                    "error_message": str(error)[:300],
+                    "tool_output": output,
+                },
+            )
+        )
         return ToolMessage(
-            content=json.dumps(payload, ensure_ascii=False),
+            content=output,
             tool_call_id=call_id,
             name=tool_name,
             status="error",

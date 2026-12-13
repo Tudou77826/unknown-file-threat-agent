@@ -144,6 +144,35 @@ def test_persistent_events_are_ordered_correlated_and_scrub_sensitive_details(tm
         store.close()
 
 
+def test_event_boundary_redacts_runtime_secrets_inside_nested_message_text(tmp_path: Path):
+    settings = _settings(tmp_path)
+    store = SQLiteInvestigationRuntimeStore(settings.demo.runtime_store_path)
+    store.create_run(_run(), dataset_id="dataset-a", profile_id="profile-a")
+    service = _service(settings, store)
+    # A deliberately synthetic secret checks arbitrary provider keys, not
+    # just keys whose format happens to match a generic pattern.
+    secret = "fake-provider-credential-843"
+    service.config.sensitive_values = (secret,)
+    try:
+        service._emit("run-a", "model_input", f"diagnostic {secret}", {
+            "messages": [{"content": f"key {secret}; Authorization: Bearer abc123xyz; "
+                          "api_key=other-secret; password='multi word password'; "
+                          "-----BEGIN PRIVATE KEY-----\nfake-key\n-----END PRIVATE KEY-----"}],
+            "nested": {"access_token": "token-value"},
+            "tool_output": '{"data":{"api_key":"json credential with spaces","event":"seen"}}',
+        })
+        serialized = json.dumps(
+            [item.model_dump(mode="json") for item in store.list_operational_events("demo", "run-a")],
+            ensure_ascii=False,
+        )
+        for value in (secret, "abc123xyz", "other-secret", "fake-key", "token-value",
+                      "multi word password", "json credential with spaces"):
+            assert value not in serialized
+        assert "已脱敏" in serialized
+    finally:
+        store.close()
+
+
 def test_failed_run_preserves_error_type_and_last_stage(tmp_path: Path):
     store = SQLiteInvestigationRuntimeStore(tmp_path / "runtime.sqlite")
     run = _run().model_copy(update={

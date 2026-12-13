@@ -82,6 +82,15 @@ class ApprovalService:
         return pending
 
     def decide(self, run_id: str, decision: ApprovalDecision) -> dict[str, Any]:
+        token = self.run_service.reserve_run_operation(run_id)
+        try:
+            return self.run_service.execute_run_operation(
+                run_id, token, lambda: self._decide_reserved(run_id, decision)
+            )
+        finally:
+            self.run_service.release_run_operation(run_id, token)
+
+    def _decide_reserved(self, run_id: str, decision: ApprovalDecision) -> dict[str, Any]:
         run = self.runtime_store.get_run(self.tenant_id, run_id)
         if run is None:
             raise KeyError(f"Unknown investigation run: {run_id}")

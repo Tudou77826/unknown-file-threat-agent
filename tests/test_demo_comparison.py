@@ -46,7 +46,15 @@ def test_full_demo_shows_data_readiness_by_profile(tmp_path):
     )
     comparisons = build_all_comparisons(settings)
     malicious = comparisons["c2-malicious-reference"]
-    assert [len(item.readiness.answerable_questions) for item in malicious.profiles] == [0, 2, 4, 5]
+    assert [len(item.readiness.answerable_questions) for item in malicious.profiles] == [0, 3, 5, 5]
+    # Process context partially covers the maintenance explanation. L2 adds files and services.
+    counter_evidence = [
+        question.status
+        for item in malicious.profiles
+        for question in item.readiness.answerable_questions + item.readiness.blocked_questions
+        if question.question_id == "role-counter-evidence"
+    ]
+    assert counter_evidence == ["blocked", "partially_answerable", "answerable", "answerable"]
     # Readiness is derived from profile visibility; no verdict is computed.
     assert all(item.case.judgment is None for item in malicious.profiles)
     assert malicious.fixed_conditions["rag_adapter"] == "null"

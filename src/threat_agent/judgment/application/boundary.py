@@ -1,8 +1,7 @@
 """Investigation boundary port: every tool call passes the same gate.
 
-The judgment module defines and consumes this port; concrete policies (for
-example the single-host policy owned by case management) are injected by
-bootstrap. The port performs call authorization before execution and result
+The judgment module defines and consumes this port; concrete policies are
+injected by bootstrap. The port performs call authorization before execution and result
 validation before anything may enter the tool ledger, events or the model
 context. Denials are structured (``BoundaryDenied``) so the model receives a
 stable error code instead of a silently empty result.

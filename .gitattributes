@@ -1,0 +1,2 @@
+# Preserve the upstream checksums when checking out the bundled browser assets.
+src/threat_agent/presentation/api/static/vendor/*.min.js -text

@@ -47,18 +47,19 @@ class ProcessActivity(ActivityEnvelope):
     executable: str | None = None
     command_line: str | None = None
     parent_process_ref: str | None = None
-    operation: Literal["create", "execute", "terminate"]
+    operation: Literal["create", "execute", "terminate", "observe"]
 
 
 class NetworkActivity(ActivityEnvelope):
     activity_type: Literal["network"] = "network"
     host_ref: str = Field(min_length=1)
     process_ref: str | None = None
+    peer_process_ref: str | None = None
     source_endpoint_ref: str | None = None
     destination_endpoint_ref: str | None = None
     protocol: str | None = None
     direction: Literal["inbound", "outbound", "unknown"] = "unknown"
-    operation: Literal["connect", "accept", "listen", "close"]
+    operation: Literal["connect", "accept", "listen", "close", "observe"]
 
 
 class SocketActivity(ActivityEnvelope):
@@ -126,6 +127,7 @@ class AssetActivity(ActivityEnvelope):
 class ExtensionActivity(ActivityEnvelope):
     activity_type: Literal["extension"] = "extension"
     extension_schema: str = Field(min_length=1)
+    host_ref: str | None = None
 
     @model_validator(mode="after")
     def require_extension_payload(self) -> "ExtensionActivity":
@@ -159,7 +161,7 @@ class EntityIdentity(TenantContractModel):
     entity_id: str = Field(min_length=1)
     entity_type: Literal[
         "host", "file", "process", "user", "network_endpoint", "package", "service",
-        "business_asset",
+        "business_asset", "network_function", "ip_address", "network_interface", "security_control", "resource_pool", "network_zone", "subnet", "workload", "network_device", "storage", "network_element",
     ]
     aliases: list[EntityAlias] = Field(default_factory=list)
     valid_from: datetime | None = None

@@ -19,7 +19,7 @@ READINESS_QUESTIONS: dict[str, tuple[str, tuple[str, ...]]] = {
     "role-attribution": ("后续行为是否由该文件产生？", ("edr-process",)),
     "role-c2-behavior": ("它是否外联并接收远程命令？", ("edr-network", "ebpf-socket", "auditd-execve")),
     "role-persistence": ("它是否建立了持续驻留机制？", ("auditd-file", "package-manager", "systemd-journal")),
-    "role-counter-evidence": ("它是否可能是批准的合法软件？", ("rpm-inventory", "cmdb-baseline")),
+    "role-counter-evidence": ("本次活动能否由具体维护任务的进程、文件或服务行为解释？", ("edr-process", "auditd-file", "systemd-journal")),
 }
 
 SOURCE_DOMAINS: dict[str, str] = {

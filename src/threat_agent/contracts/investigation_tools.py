@@ -10,9 +10,12 @@ from .activity import EntityIdentity, NormalizedActivity, ObservedRelation
 from .data_boundary import ActivityQueryResult
 from .evidence import Scope
 from .knowledge import KnowledgeConsultationStatus, KnowledgeIntent
+from .entity_data import EntityObservation, EntitySnapshot
+from .situational_awareness import UnknownFileAlert
 
 
 InvestigationToolName = Literal[
+    "query_related_alerts",
     "query_process_activities",
     "query_network_activities",
     "query_socket_activities",
@@ -21,6 +24,8 @@ InvestigationToolName = Literal[
     "query_package_activities",
     "query_asset_activities",
     "query_authentication_activities",
+    "query_extension_activities",
+    "search_entities",
     "explore_entity",
     "get_raw_records",
     "calculate_activity_metrics",
@@ -80,8 +85,8 @@ class DomainActivityQueryInput(StrictModel):
 
 class ProcessActivitiesInput(DomainActivityQueryInput):
     process_refs: list[str] = Field(default_factory=list, description="按进程引用过滤")
-    operations: list[Literal["create", "execute", "terminate"]] = Field(
-        default_factory=list, description="进程操作：create/execute/terminate"
+    operations: list[Literal["create", "execute", "terminate", "observe"]] = Field(
+        default_factory=list, description="进程操作：create/execute/terminate/observe"
     )
     executable: str | None = Field(default=None, description="按可执行文件路径过滤")
 
@@ -130,6 +135,13 @@ class AuthenticationActivitiesInput(DomainActivityQueryInput):
     )
 
 
+class ExtensionActivitiesInput(DomainActivityQueryInput):
+    extension_schemas: list[str] = Field(
+        default_factory=list,
+        description="按完整扩展类型标识精确匹配；仅填写已在查询结果中见到的 extension_schema，未知时省略以发现类型。",
+    )
+
+
 class ExploreEntityInput(StrictModel):
     entity_ref: str = Field(min_length=1)
     include: list[Literal["identity", "relations", "timeline"]] = Field(
@@ -140,6 +152,14 @@ class ExploreEntityInput(StrictModel):
     end_time: datetime | None = None
     cursor: str | None = None
     limit: int = Field(default=200, ge=1, le=1000)
+    candidate_cursor: str | None = Field(default=None, description="跨来源同名候选的分页游标")
+    candidate_limit: int = Field(default=50, ge=1, le=100, description="每页跨来源同名候选数")
+    observation_cursor: str | None = Field(default=None, description="实体来源记录的分页游标")
+    observation_limit: int = Field(default=20, ge=1, le=100, description="每页实体来源记录数")
+    snapshot_cursor: str | None = Field(default=None, description="实体资料的分页游标")
+    snapshot_limit: int = Field(default=20, ge=1, le=100, description="每页实体资料数")
+    alert_cursor: str | None = Field(default=None, description="关联告警线索的分页游标")
+    alert_limit: int = Field(default=20, ge=1, le=100, description="每页关联告警线索数")
 
 
 class OutOfScopeRelationClue(StrictModel):
@@ -150,11 +170,31 @@ class OutOfScopeRelationClue(StrictModel):
     reason: Literal["host_out_of_scope"] = "host_out_of_scope"
 
 
+class SourceAliasCandidate(StrictModel):
+    """Same alias in another source; it is a lead, not a resolved identity."""
+
+    entity_ref: str
+    alias_ref: str
+    source_system: str
+    source_partition: str
+    matched_alias: str
+    reason: str = "来源中的标识相同，仅是待验证线索，不能直接认定为同一实体。"
+
+
 class EntityExplorationResult(StrictModel):
     identity: EntityIdentity | None = None
     resolved_relations: list[ObservedRelation] = Field(default_factory=list)
     candidate_relations: list[ObservedRelation] = Field(default_factory=list)
     out_of_scope_relations: list[OutOfScopeRelationClue] = Field(default_factory=list)
+    source_alias_candidates: list[SourceAliasCandidate] | None = None
+    source_alias_candidates_truncated: bool = False
+    source_alias_candidates_next_cursor: str | None = None
+    observations: list[EntityObservation] | None = None
+    observations_next_cursor: str | None = None
+    snapshots: list[EntitySnapshot] | None = None
+    snapshots_next_cursor: str | None = None
+    related_alerts: list[UnknownFileAlert] | None = None
+    related_alerts_next_cursor: str | None = None
     timeline: list[NormalizedActivity] = Field(default_factory=list)
     returned_count: int = Field(ge=0)
     next_cursor: str | None = None
@@ -162,7 +202,7 @@ class EntityExplorationResult(StrictModel):
 
 class GetRawRecordsInput(StrictModel):
     activity_refs: list[str] = Field(
-        min_length=1, max_length=10, description="本次运行中活动查询返回的活动 ID（形如 activity-raw-...，即上一步工具返回里的 evidence_ids）。案件上下文中的实体 ID（形如 process:host:pid:start）是上游线索、不是活动，填在这里会被边界拒绝。",
+        min_length=1, max_length=10, description="逐字复制本次活动查询返回的 activities[].activity_id；evidence_references 是另一类引用，不能代替活动 ID。案件上下文中的实体 ID 也不能代替活动 ID。",
     )
     field_paths: list[str] = Field(
         default_factory=list, max_length=20,
@@ -180,6 +220,9 @@ class RawRecordView(StrictModel):
     source_record_id: str
     observed_at: datetime
     payload: dict[str, Any]
+    field_selection_applied: bool = False
+    missing_field_paths: list[str] = Field(default_factory=list)
+    available_field_paths: list[str] = Field(default_factory=list)
 
 
 class RawRecordResult(StrictModel):
@@ -192,7 +235,7 @@ class CalculateActivityMetricsInput(StrictModel):
         "process_tree", "connection_pattern", "transfer_summary", "file_change_summary"
     ]
     activity_refs: list[str] = Field(
-        min_length=1, max_length=1000, description="本次运行中活动查询返回的活动 ID（形如 activity-raw-...，即上一步工具返回里的 evidence_ids）。案件上下文中的实体 ID（形如 process:host:pid:start）是上游线索、不是活动，填在这里会被边界拒绝。",
+        min_length=1, max_length=1000, description="逐字复制本次活动查询返回的 activities[].activity_id；evidence_references 和案件上下文中的实体 ID 不能代替活动 ID。",
     )
     parameters: dict[str, Any] = Field(default_factory=dict)
 

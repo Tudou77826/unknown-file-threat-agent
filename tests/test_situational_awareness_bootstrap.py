@@ -30,6 +30,21 @@ def _no_local_store(*args, **kwargs):
     raise AssertionError("An injected data port must not open a local activity database")
 
 
+def test_assembly_close_releases_owned_checkpoint_connection(tmp_path):
+    import sqlite3
+    from threat_agent.case_management.adapters.checkpointing import create_sqlite_checkpointer
+
+    saver = create_sqlite_checkpointer(tmp_path / "checkpoint.sqlite")
+    assembly = demo.ReferenceRunAssembly(
+        graph=None, state=None, tenant_id=TENANT, activity_store=None,
+        run_id="run-a", checkpointer=saver,
+    )
+    saver.conn.execute("SELECT 1")
+    assembly.close()
+    with pytest.raises(sqlite3.ProgrammingError):
+        saver.conn.execute("SELECT 1")
+
+
 def test_real_assembly_uses_injected_data_in_the_tool_gateway(tmp_path, monkeypatch, settings):
     store = seed_store(tmp_path)
     try:
@@ -46,18 +61,23 @@ def test_real_assembly_uses_injected_data_in_the_tool_gateway(tmp_path, monkeypa
 
         monkeypatch.setattr(demo, "InvestigationToolGateway", capture_gateway)
         monkeypatch.setattr(demo, "SQLiteActivityStore", _no_local_store)
+        settings = settings.model_copy(update={"judgment_budget": settings.judgment_budget.model_copy(
+            update={"max_iterations": 7, "max_tool_calls": 9, "max_report_rejudgments": 1}
+        )})
         state = initialize_state(RAW_ALERT)
         state.scope = Scope(host_ids=["host-1"])
         assembly = demo.assemble_investigation_run(
             state=state, settings=settings, run_id="run-a", investigation_data=data,
         )
+        assert (state.budget.max_iterations, state.budget.max_tool_calls,
+                state.budget.max_report_rejudgments) == (7, 9, 1)
         gateway = gateways[0]
         result = gateway.invoke(
             "query_process_activities", {},
             ToolRuntimeContext(tenant_id=TENANT, case_id=state.case_id, run_id="run-a", scope=state.scope),
             state.tool_ledger,
         )
-        assert [activity.activity_id for activity in result.activities] == ["activity-p1"]
+        assert {activity.activity_id for activity in result.activities} == {"activity-p1", "activity-p2"}
         assembly.close()
         # The assembly does not own the shared, injected source.
         assert data.get_raw_record(TENANT, "activity-p1") is not None

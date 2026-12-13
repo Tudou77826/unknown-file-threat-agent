@@ -30,7 +30,6 @@ NODE = shutil.which("node")
 # Pages that render without any injected service (pure presentation).
 STATIC_PAGES = {
     "/workbench/events": pages.render_events,
-    "/workbench/audit": pages.render_audit,
     "/workbench/data": lambda: pages.render_data_browser(
         [
             {"activity_type": "process", "count": 3, "first": "2026-04-23T03:17:13Z", "last": "2026-04-23T04:00:00Z"},
@@ -41,7 +40,6 @@ STATIC_PAGES = {
     "/workbench/settings": lambda: pages.render_settings(
         {"items": [("研判模型", "m")], "knowledge_adapter": "reference"}
     ),
-    "/workbench/approvals": lambda: pages.render_approvals(0),
     "/workbench": lambda: pages.render_workbench(0),
     "/workbench/knowledge": lambda: pages.render_knowledge(
         "reference",
@@ -49,7 +47,6 @@ STATIC_PAGES = {
         {"supplier_id": "s", "profile": "standard", "categories": []},
         {"total": 0, "by_status": {}, "by_category": {}, "recent": []},
     ),
-    "/workbench/cases": pages.render_cases,
     "/workbench/events/ref:x": lambda: pages.render_event_detail(
         event_id="ref:x",
         detail={"payload": {"File_path": "/tmp/x"}, "source": "s"},

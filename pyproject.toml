@@ -16,6 +16,7 @@ dependencies = [
   "python-dotenv>=1.0,<2",
   "fastapi>=0.115,<1",
   "uvicorn>=0.30,<1",
+  "markdown-it-py>=3,<5",
 ]
 
 [project.optional-dependencies]
@@ -27,6 +28,9 @@ threat-agent-demo = "threat_agent.bootstrap.demo:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 include = ["threat_agent*"]
+
+[tool.setuptools.package-data]
+"threat_agent.presentation.api" = ["static/vendor/*.js", "static/vendor/*.txt"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

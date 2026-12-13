@@ -1,4 +1,4 @@
-"""Assembled report pipeline: one judgment call plus deterministic assembly.
+"""Assembled report pipeline with deterministic assembly and model review.
 
 Division of labor (the pipeline's contract):
 
@@ -11,6 +11,8 @@ Division of labor (the pipeline's contract):
   pointers to canonical IDs, numbers statements, fills query boundaries,
   asserted hosts/times and the supporting-reference union. The published
   shape is byte-for-byte the legacy one; only the production method changes.
+- A separate model call checks report claims against observed query results
+  and their boundaries. This is an aid, not a proof of semantic correctness.
 - Repair is tiered. Deterministic backstops first (refill/clamp/strip —
   never generate, never alter a natural-language claim); only semantic
   failures (a unit with no usable citation) go back to the model as a
@@ -31,20 +33,25 @@ from typing import Any, Callable, Literal
 from pydantic import Field
 
 from ...contracts.investigation import CandidateVerdict, VerdictLevel
+from ...contracts.operations import AttackChainStep, AttackChainStepStatus
 from ...shared import StrictModel
-from ...shared.llm import forced_structured, invoke_llm, structured_output_method
+from ...shared.llm import StructuredValidationError, forced_structured, invoke_llm, structured_output_method
 from ..domain.models import InvestigationState
 from .memory_store import MemoryStore
 from .report_draft import ReportDraft
 from .report_validation import (
+    BEHAVIOR_JUDGMENT_RULE,
+    external_assessment_refs,
     ReportGroundingValidator,
     ReportValidationIssue,
     candidate_relation_ids,
     executed_query_ids,
     known_out_of_scope_refs,
+    observed_host_refs,
     resolved_relation_ids,
 )
 from .reporting import DeterministicFallbackBuilder, ReportPublisher, StructuredReportComposer, report_context
+from .report_review import REVIEW_INSTRUCTIONS, SemanticReview, review_context, supported_claim_texts
 
 ThreatType = Literal["backdoor_c2", "data_exfiltration", "ransomware", "other", "unknown"]
 
@@ -65,6 +72,15 @@ class JudgmentUnit(StrictModel):
     limitations: list[str] = Field(default_factory=list)
 
 
+class AttackChainUnit(StrictModel):
+    """One stage in the scenario's expected attack/behavior chain."""
+
+    stage: str = Field(min_length=1)
+    status: AttackChainStepStatus
+    summary: str = Field(min_length=1)
+    refs: list[str] = Field(default_factory=list)
+
+
 class InvestigationJudgment(StrictModel):
     """The judgment-shaped output of the single synthesis call.
 
@@ -79,6 +95,7 @@ class InvestigationJudgment(StrictModel):
     verdict_refs: list[str] = Field(default_factory=list)
     contradicting_refs: list[str] = Field(default_factory=list)
     units: list[JudgmentUnit] = Field(default_factory=list)
+    attack_chain: list[AttackChainUnit] = Field(default_factory=list)
     confirmed_relations: list[str] = Field(default_factory=list)
     unresolved_questions: list[str] = Field(default_factory=list)
     limitations: list[str] = Field(default_factory=list)
@@ -130,7 +147,8 @@ class PointerCatalog:
                 operation=getattr(activity, "operation", None),
             )
 
-        activity_ids = sorted(set(ledger.authorized_activity_refs))
+        excluded = external_assessment_refs(state)
+        activity_ids = sorted(set(ledger.authorized_activity_refs) - excluded)
         activity_facts: dict[str, _ActivityFacts] = {}
         summaries: list[dict[str, Any]] = []
         for result in ledger.query_results:
@@ -142,11 +160,11 @@ class PointerCatalog:
             {
                 item.evidence_id
                 for result in ledger.query_results
-                for item in result.evidence_references
+                for item in result.evidence_references if item.evidence_id not in excluded
             }
         )
-        resolved = set(resolved_relation_ids(state))
-        candidates = set(candidate_relation_ids(state))
+        resolved = set(resolved_relation_ids(state)) - excluded
+        candidates = set(candidate_relation_ids(state)) - excluded
         entity_ids = sorted(
             {
                 result.identity.entity_id
@@ -154,7 +172,7 @@ class PointerCatalog:
                 if result.identity is not None
             }
         )
-        query_ids = sorted(executed_query_ids(state))
+        query_ids = sorted(executed_query_ids(state) - excluded)
 
         def numbered(prefix: str, ids: list[str]) -> list[tuple[str, str]]:
             return [(f"{prefix}{position:03d}", value) for position, value in enumerate(ids, start=1)]
@@ -356,13 +374,32 @@ def assemble_report_draft(
     scope_end = state.scope.end_time
     asserted_start = min(observed) if observed else scope_start
     asserted_end = max(observed) if observed else scope_end
-    if asserted_start is not None and scope_start is not None and asserted_start < scope_start:
-        asserted_start = scope_start
-    if asserted_end is not None and scope_end is not None and asserted_end > scope_end:
-        asserted_end = scope_end
 
     limitations = list(judgment.limitations)
     limitations.extend(f"candidate_relation_not_confirmed:{rid}" for rid in notes.downgraded_relations)
+    # Assembly events are not necessarily available to a report reader. Keep
+    # the complete dropped-reference list on the published report as well,
+    # including drops from verdict and relation fields (not only statements).
+    if notes.dropped_refs:
+        limitations.append(f"dropped_refs:{','.join(dict.fromkeys(notes.dropped_refs))}")
+
+    assembled_chain: list[AttackChainStep] = []
+    for idx, step in enumerate(judgment.attack_chain, start=1):
+        resolved_step_refs, rejected_step_refs = catalog.resolve(step.refs)
+        notes.dropped_refs.extend(rejected_step_refs)
+        status = step.status
+        if status == "observed" and not resolved_step_refs:
+            # Never allow an ungrounded step to claim "observed".
+            status = "inferred"
+        assembled_chain.append(
+            AttackChainStep(
+                step_id=f"ac-{idx:02d}",
+                stage=step.stage,
+                status=status,
+                summary=step.summary,
+                supporting_refs=resolved_step_refs,
+            )
+        )
 
     draft = ReportDraft(
         verdict=CandidateVerdict(
@@ -377,6 +414,7 @@ def assemble_report_draft(
         executive_summary=judgment.verdict_summary,
         current_situation=sections["current_situation"],
         affected_scope=sections["affected_scope"],
+        attack_chain=assembled_chain,
         key_evidence=sections["key_evidence"],
         supporting_evidence_refs=supporting_union,
         counter_evidence=sections["counter_evidence"],
@@ -414,20 +452,14 @@ def apply_assembly_backstops(
         if draft.query_boundary_refs != correct:
             update["query_boundary_refs"] = correct
             changed = True
-    if "host_assertion_out_of_scope" in codes:
-        inside = [host for host in draft.asserted_host_refs if host in set(state.scope.host_ids)]
-        if inside != draft.asserted_host_refs:
-            update["asserted_host_refs"] = inside or list(state.scope.host_ids)
+    if "host_assertion_unverified" in codes:
+        known_hosts = observed_host_refs(state)
+        kept = [host for host in draft.asserted_host_refs if host in known_hosts]
+        if kept != draft.asserted_host_refs:
+            update["asserted_host_refs"] = kept
             changed = True
-    if "time_assertion_out_of_scope" in codes:
-        start, end = draft.asserted_start, draft.asserted_end
-        if start is not None and state.scope.start_time is not None and start < state.scope.start_time:
-            start, changed = state.scope.start_time, True
-        if end is not None and state.scope.end_time is not None and end > state.scope.end_time:
-            end, changed = state.scope.end_time, True
-        update["asserted_start"], update["asserted_end"] = start, end
     if "relation_not_confirmed" in codes:
-        candidates = set(candidate_relation_ids(state))
+        candidates = candidate_relation_ids(state) | external_assessment_refs(state)
         kept = [ref for ref in draft.confirmed_relation_refs if ref not in candidates]
         if kept != draft.confirmed_relation_refs:
             update["confirmed_relation_refs"] = kept
@@ -435,6 +467,12 @@ def apply_assembly_backstops(
 
     if {"unknown_evidence_ref", "evidence_ref_out_of_scope"} & codes:
         forbidden = known_out_of_scope_refs(state)
+        removed_refs: list[str] = []
+
+        def remove_bad(refs: list[str], bad: set[str]) -> list[str]:
+            removed_refs.extend(ref for ref in refs if ref in bad)
+            return [ref for ref in refs if ref not in bad]
+
         # 只修问题点名的位置，绝不动其它字段：陈述层的查询引用是合法的
         # （否定结论的正当引用方式），全局连根拔会把小瑕疵放大成整份
         # 报告失去支撑——这正是 r10 全量兑底的放大器。
@@ -446,32 +484,21 @@ def apply_assembly_backstops(
             bad = set(issue.invalid_refs) | forbidden
             location = issue.location
             if location == "verdict.supporting_refs":
-                verdict_update["supporting_refs"] = [
-                    ref for ref in draft.verdict.supporting_refs if ref not in bad
-                ]
+                verdict_update["supporting_refs"] = remove_bad(draft.verdict.supporting_refs, bad)
             elif location == "verdict.contradicting_refs":
-                verdict_update["contradicting_refs"] = [
-                    ref for ref in draft.verdict.contradicting_refs if ref not in bad
-                ]
+                verdict_update["contradicting_refs"] = remove_bad(draft.verdict.contradicting_refs, bad)
             elif location == "supporting_evidence_refs":
-                update["supporting_evidence_refs"] = [
-                    ref for ref in draft.supporting_evidence_refs if ref not in bad
-                ]
+                update["supporting_evidence_refs"] = remove_bad(draft.supporting_evidence_refs, bad)
             elif location == "confirmed_relation_refs":
-                update["confirmed_relation_refs"] = [
-                    ref for ref in update.get(
-                        "confirmed_relation_refs", draft.confirmed_relation_refs
-                    )
-                    if ref not in bad
-                ]
+                update["confirmed_relation_refs"] = remove_bad(
+                    update.get("confirmed_relation_refs", draft.confirmed_relation_refs), bad
+                )
             elif ".supporting_refs" in location:
                 section, _, stmt_id = location.partition("[")
                 stmt_id = stmt_id.split("]")[0]
                 stripped = [
                     statement.model_copy(update={
-                        "supporting_refs": [
-                            ref for ref in statement.supporting_refs if ref not in bad
-                        ]
+                        "supporting_refs": remove_bad(statement.supporting_refs, bad)
                     })
                     if statement.statement_id == stmt_id
                     else statement
@@ -480,6 +507,10 @@ def apply_assembly_backstops(
                 update[section] = stripped
         if verdict_update:
             update["verdict"] = draft.verdict.model_copy(update=verdict_update)
+        if removed_refs:
+            update["limitations"] = [
+                *draft.limitations, f"dropped_refs:{','.join(dict.fromkeys(removed_refs))}"
+            ]
         changed = True
 
     if not changed:
@@ -496,7 +527,7 @@ SYNTHESIS_EXTRA_INSTRUCTIONS = [
 
 
 class AssembledReportComposer:
-    """Judgment synthesis + minimal-edit re-judgment over the small schema.
+    """Judgment synthesis, claim review, and minimal-edit re-judgment.
 
     Holds a legacy :class:`StructuredReportComposer` for the degradation
     path: if the judgment call cannot produce a valid object, the pipeline
@@ -524,20 +555,40 @@ class AssembledReportComposer:
             self.structured_model = model.with_structured_output(
                 InvestigationJudgment, method="json_mode"
             )
+            self.review_model = model.with_structured_output(SemanticReview, method="json_mode")
         else:
             self.structured_model = forced_structured(model, InvestigationJudgment)
+            self.review_model = forced_structured(model, SemanticReview)
         schema = json.dumps(InvestigationJudgment.model_json_schema(), ensure_ascii=False)
-        self.synthesis_system_prompt = (
+        self.synthesis_system_prompt = BEHAVIOR_JUDGMENT_RULE + (
             "你是未知文件安全调查的结案研判模型。调查已经结束，你只做一次判断性总结："
             "最终结论、关键依据、反证、存疑。不要罗列证据原文，不要输出编号/时间/主机等台账信息。"
             "不得把查询空结果直接解释为行为未发生；不得把 candidate 关系写成已确认；"
-            "跨主机线索只写进 unresolved_questions 或 limitations。"
+            "未知文件或未识别仅是告警分类；没有登记、签名、信誉或授权记录的独立证据时，不得将其改写成未登记、未签名或未经授权。"
+            "没有执行过的查询只能写为未调查，不得表述为未观察到；观察结论须限定在实际查询范围内。"
+            "跨主机数据按实际查询结果和证据判断，未经验证的线索不得写成确认事实。"
+            "摘要和关键依据必须与存疑、数据限制一致：时间接近不能单独证明远端指令或因果；未查询审批或基线不能断言不存在；未排除其他合理解释时避免使用‘只能’或‘必然’。"
+            "重复连接不自动意味着周期性；间隔明显不均或样本不足时只写实际观察到的连接和间隔。"
+            "多次连接不自动证明期间持续连接或持续活动；若观察之间有较长空白，只描述实际记录，不填补空白。"
+            "内网地址、常见端口或已知进程名称本身不能证明通信是正常业务；缺少适用基线时只描述观察到的行为。"
+            "远程执行命令、身份查询、部署服务和外联也可能用于授权维护；没有适用的维护规范或基线时，"
+            "不得仅凭单个动作断言其不符合正常运维或必然恶意，应结合已查证的完整行为与反证判断。"
+            "网络流量不可解密不等于应用日志不可见：若应用记录已返回部分请求或响应，"
+            "应区分网络层不可见内容和应用层已观察到的内容，不能笼统断言所有指令均无法确认。"
+            "查询某主机审批返回空，仅说明该范围未返回记录；其他主机已有工单不覆盖该操作，也不证明本次无任何批准、来源未获授权或账号被越权使用。"
+            "区分观察到的远程操作能力和未获授权的恶意使用：如果合法运维或授权尚是有证据支持、但未被核实的合理解释，"
+            "不得仅因没有查到支持该解释的记录就认定其不存在；结合其对定性的影响选择合适的结论强度，并在摘要中明确未核实事项。"
             "最终威胁判断和数据充分性由你负责。"
+            "同时在 attack_chain 中按时序输出该威胁场景的完整行为/攻击链（通常 5-7 步，如初始进入→文件落地→进程执行→持久化驻留→外联通信→远控指令→横向/影响）："
+            "已查证的环节标为 observed 并附证据短编号 refs；仅间接线索标为 inferred；未查到或未调查的环节标为 missing 且 refs 留空；"
+            "若反证支持合法解释则标为 benign_explained 并附证据引用。"
             "只输出符合下列 InvestigationJudgment JSON Schema 的 JSON 对象，不得增加字段：" + schema
         )
-        self.rejudge_system_prompt = (
+        self.rejudge_system_prompt = BEHAVIOR_JUDGMENT_RULE + (
             "你是未知文件安全调查的结案研判模型。上一版结案判断经系统装配与接地校验后存在问题。"
             "规则：只修改与问题相关的单元，未涉及的单元原样保留；引用只能使用目录中的短编号或完整 ID；"
+            "语义复核意见只是待核查意见，不是案件证据；必须依据实际查询结果独立核实，"
+            "包括时间计算与适用范围，复核意见有误时不要照搬。"
             "你被明确允许修改、降低或完全放弃原有结论，包括改为 insufficient_evidence。"
             "只输出符合 InvestigationJudgment JSON Schema 的完整 JSON 对象：" + schema
         )
@@ -568,12 +619,49 @@ class AssembledReportComposer:
             "attempt": attempt,
             "previous_judgment": judgment.model_dump(mode="json"),
             "validation_issues": [
-                {"code": issue.code, "location": issue.location, "invalid_refs": issue.invalid_refs}
+                {"code": issue.code, "location": issue.location, "invalid_refs": issue.invalid_refs,
+                 "message": issue.message}
                 for issue in issues
             ],
             "citation_catalog": catalog.index(),
+            **({"observed_data": review_context(state, assemble_report_draft(state, judgment, catalog)[0])}
+               if any(issue.code == "semantic_unsupported_claim" for issue in issues) else {}),
         }, ensure_ascii=False)
         return self._generate(self.rejudge_system_prompt, instruction, call="rejudge_judgment")
+
+    def review_judgment(self, state: InvestigationState, draft: ReportDraft) -> list[ReportValidationIssue]:
+        messages = [{"role": "system", "content": REVIEW_INSTRUCTIONS},
+                    {"role": "user", "content": json.dumps(review_context(state, draft), ensure_ascii=False)}]
+        texts = supported_claim_texts(draft)
+        def invoke_review():
+            result = SemanticReview.model_validate(self.review_model.invoke(messages))
+            claims = [finding.claim for finding in result.findings]
+            if result.authorization_status == "unsupported":
+                claims.append(result.authorization_claim)
+            if any(not any(claim in text for text in texts) for claim in claims):
+                raise StructuredValidationError("核对意见必须逐字引用报告原文")
+            return result
+        value = invoke_llm(
+            invoke_review, messages=messages,
+            build_feedback=lambda _attempt, error: {"role": "user", "content":
+                "上次输出不符合 schema；请包含所有必填字段，unsupported 必须逐字引用报告。错误：" + str(error)[:800]},
+            on_attempt=lambda attempt: self.event_sink("model_input", "报告语义辅助核对输入", {
+                "phase": "judgment_report", "call": "semantic_review", "attempt": attempt}),
+            on_output=lambda _attempt, output: self.event_sink("model_output", "报告语义辅助核对输出", {
+                "phase": "judgment_report", "call": "semantic_review", "output": output.model_dump(mode="json")}),
+            on_failure=lambda attempt, error, kind: self.event_sink("model_output", "报告语义辅助核对调用未通过", {
+                "phase": "judgment_report", "call": "semantic_review", "attempt": attempt,
+                "error_type": type(error).__name__, "failure_kind": kind, "error_message": str(error)[:300]}),
+            parse_max_attempts=2,
+        )
+        findings = list(value.findings)
+        if value.authorization_status == "unsupported" and not any(
+                finding.claim == value.authorization_claim for finding in findings):
+            from .report_review import SemanticFinding
+            findings.append(SemanticFinding(claim=value.authorization_claim, reason=value.authorization_assessment))
+        return [ReportValidationIssue(code="semantic_unsupported_claim", location="semantic_review",
+                                      message=f"报告原文：{finding.claim}；核对意见：{finding.reason}")
+                for finding in findings]
 
     # -- legacy passthrough (degradation path) ---------------------------------
 
@@ -659,7 +747,7 @@ def publish_report_via_assembly(
     tenant_id: str = "default",
     run_id: str = "primary",
 ) -> Any:
-    """Assembled pipeline: synthesize -> assemble -> tiered repair -> publish.
+    """Assembled pipeline: synthesize -> assemble -> review/repair -> publish.
 
     Returns ``None`` when the judgment call exhausts its parse budget — the
     caller then falls back to the legacy compose/rejudge path, so this
@@ -761,7 +849,14 @@ def publish_report_via_assembly(
 
     draft, issues = validate_and_backstop(draft)
     attempts = 0
-    while issues and attempts < state.budget.max_report_rejudgments:
+    while True:
+        reviewer = getattr(composer, "review_judgment", None)
+        if not issues and callable(reviewer):
+            issues = reviewer(state, draft)
+            if issues:
+                emit_issues("语义辅助核对", issues, draft)
+        if not issues or attempts >= state.budget.max_report_rejudgments:
+            break
         attempts += 1
         previous_codes = sorted({issue.code for issue in issues})
         rejudge_started = time.perf_counter()

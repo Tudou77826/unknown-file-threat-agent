@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import threading
 import time
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
@@ -18,6 +19,7 @@ from ...contracts import (
     CalculateActivityMetricsInput,
     EntityExplorationResult,
     ExploreEntityInput,
+    ExtensionActivitiesInput,
     ExtensionActivityQuery,
     FileActivitiesInput,
     FileActivityQuery,
@@ -26,7 +28,6 @@ from ...contracts import (
     InvestigationToolTrace,
     NetworkActivitiesInput,
     NetworkActivityQuery,
-    OutOfScopeRelationClue,
     PackageActivitiesInput,
     PackageActivityQuery,
     ProcessActivitiesInput,
@@ -37,9 +38,13 @@ from ...contracts import (
     ServiceActivityQuery,
     SocketActivitiesInput,
     SocketActivityQuery,
+    Scope,
+    SearchEntitiesInput,
     ToolRuntimeContext,
 )
-from ...data_foundation import DataAccessError, EntityTimelineQuery, InvestigationDataPort
+from ...contracts.situational_awareness import AlertClueQueryResult, AlertQuery, SearchAlertsInput
+from ...data_foundation import DataAccessError, EntityTimelineQuery, InvestigationDataPort, UnsupportedDataQuery
+from ..application.report_validation import is_external_assessment
 from ..application.boundary import BoundaryViolationError, InvestigationBoundaryPort
 
 
@@ -67,6 +72,7 @@ _DOMAIN_TOOLS = {
     "query_package_activities": ("package", PackageActivitiesInput),
     "query_asset_activities": ("asset", AssetActivitiesInput),
     "query_authentication_activities": ("authentication", AuthenticationActivitiesInput),
+    "query_extension_activities": ("extension", ExtensionActivitiesInput),
 }
 
 # The model occasionally emits the literal string "null" (or "none"/"") for an
@@ -111,6 +117,7 @@ class InvestigationToolGateway:
     """
 
     tool_names = (
+        "query_related_alerts",
         "query_process_activities",
         "query_network_activities",
         "query_socket_activities",
@@ -119,6 +126,8 @@ class InvestigationToolGateway:
         "query_package_activities",
         "query_asset_activities",
         "query_authentication_activities",
+        "query_extension_activities",
+        "search_entities",
         "explore_entity",
         "get_raw_records",
         "calculate_activity_metrics",
@@ -133,6 +142,8 @@ class InvestigationToolGateway:
         self.data = data
         self.boundary = boundary
         self.event_sink = event_sink or (lambda _kind, _message, _details=None: None)
+        self._ledger_lock = threading.RLock()
+        self._query_counter = 0
 
     def invoke(
         self,
@@ -150,22 +161,24 @@ class InvestigationToolGateway:
         handler = getattr(self, tool_name)
         started = time.perf_counter()
         try:
-            self.boundary.authorize_call(context, ledger, tool_name, arguments)
+            with self._ledger_lock:
+                self.boundary.authorize_call(context, ledger, tool_name, arguments)
             result = handler(arguments, context, ledger)
-            self.boundary.validate_result(context, ledger, tool_name, result)
+            with self._ledger_lock:
+                self.boundary.validate_result(context, ledger, tool_name, result)
+                self._record_result(context, ledger, tool_name, result)
+                ledger.traces.append(InvestigationToolTrace(
+                    sequence=len(ledger.traces) + 1,
+                    tool_name=tool_name,
+                    arguments=arguments,
+                    result_type=type(result).__name__,
+                    result=result.model_dump(mode="json"),
+                    tool_call_id=tool_call_id,
+                    model_message=model_message or {},
+                ))
         except BoundaryViolationError as violation:
             self._emit_denial(violation.denial, context)
             raise
-        self._record_result(context, ledger, tool_name, result)
-        ledger.traces.append(InvestigationToolTrace(
-            sequence=len(ledger.traces) + 1,
-            tool_name=tool_name,
-            arguments=arguments,
-            result_type=type(result).__name__,
-            result=result.model_dump(mode="json"),
-            tool_call_id=tool_call_id,
-            model_message=model_message or {},
-        ))
         event_details = self._event_details(tool_name, arguments, result)
         event_details["node"] = "execute"
         event_details["arguments"] = arguments
@@ -227,8 +240,18 @@ class InvestigationToolGateway:
             ledger.query_results.append(result)
             extend_activities(result.activities)
         elif tool_name == "explore_entity":
+            observation_refs = list(dict.fromkeys(
+                item.activity_ref for item in (result.observations or [])
+            ))
+            observation_activities = self.data.get_activities(context.tenant_id, observation_refs) if observation_refs else []
+            if len(observation_activities) != len(observation_refs) or any(
+                activity is None or activity.activity_id != ref
+                for ref, activity in zip(observation_refs, observation_activities)
+            ):
+                raise DataAccessError("Entity observation refers to an unavailable activity")
             ledger.entity_results.append(result)
             extend_activities(result.timeline)
+            extend_activities(observation_activities)
             entity_refs = set()
             if result.identity is not None:
                 entity_refs.add(result.identity.entity_id)
@@ -269,6 +292,9 @@ class InvestigationToolGateway:
             ]
         elif hasattr(result, "activity_refs"):
             details["evidence_ids"] = list(result.activity_refs[:20])
+        elif isinstance(result, AlertClueQueryResult):
+            # Alert records are unverified clues, not citable activity evidence.
+            details["returned_count"] = len(result.records)
         elif hasattr(result, "records"):
             details["evidence_ids"] = [
                 item.activity_ref for item in result.records[:20]
@@ -277,8 +303,13 @@ class InvestigationToolGateway:
         return {key: value for key, value in details.items() if value is not None}
 
     def _query_domain(self, activity_type: str, request, context, ledger):
+        with self._ledger_lock:
+            # Reserve before entering the data adapter: parallel requests see
+            # the same ledger snapshot but must not share a query identity.
+            sequence = max(self._query_counter, len(ledger.query_results))
+            self._query_counter = sequence + 1
         fingerprint = hashlib.sha256(
-            f"{context.run_id}:{len(ledger.query_results)}:{request.model_dump_json()}".encode()
+            f"{context.run_id}:{sequence}:{request.model_dump_json()}".encode()
         ).hexdigest()[:16]
         query = _QUERY_CLASSES[activity_type](
             tenant_id=context.tenant_id,
@@ -309,7 +340,46 @@ class InvestigationToolGateway:
                 }
             },
         )
-        return getattr(self.data, f"query_{activity_type}")(query)
+        result = getattr(self.data, f"query_{activity_type}")(query)
+        activities = [item for item in result.activities if not is_external_assessment(item)]
+        removed = len(result.activities) - len(activities)
+        if not removed:
+            return result
+        retained = {item.activity_id for item in activities}
+        boundary = result.execution_boundary.model_copy(update={
+            "returned_count": len(activities),
+            "excluded_assessment_count": result.execution_boundary.excluded_assessment_count + removed,
+        })
+        return result.model_copy(update={
+            "execution_boundary": boundary, "activities": activities,
+            "evidence_references": [item for item in result.evidence_references if item.activity_ref in retained],
+        })
+
+    def query_related_alerts(self, raw, context, ledger):
+        request = SearchAlertsInput.model_validate(raw)
+        reader = getattr(self.data, "query_alerts", None)
+        if not callable(reader):
+            raise UnsupportedDataQuery("Source does not support query_alerts")
+        query = AlertQuery(
+            tenant_id=context.tenant_id,
+            scope=Scope(
+                host_ids=request.host_refs,
+                start_time=_aware(request.start_time),
+                end_time=_aware(request.end_time),
+            ),
+            limit=request.limit,
+            cursor=request.cursor,
+        )
+        page = reader(query)
+        observation = (
+            "查询成功，当前页无告警；这本身不能证明相关行为未发生。"
+            if not page.records else "查询成功；告警为待验证线索，不能直接作为已证实证据。"
+        )
+        return AlertClueQueryResult(
+            query_conditions=request, records=page.records,
+            returned_count=len(page.records), next_cursor=page.next_cursor,
+            observation=observation,
+        )
 
     def query_process_activities(self, raw, context, ledger):
         request = ProcessActivitiesInput.model_validate(raw)
@@ -343,6 +413,17 @@ class InvestigationToolGateway:
         request = AuthenticationActivitiesInput.model_validate(raw)
         return self._query_domain("authentication", request, context, ledger)
 
+    def query_extension_activities(self, raw, context, ledger):
+        request = ExtensionActivitiesInput.model_validate(raw)
+        return self._query_domain("extension", request, context, ledger)
+
+    def search_entities(self, raw, context, ledger):
+        query = SearchEntitiesInput.model_validate(raw)
+        search = getattr(self.data, "search_entities", None)
+        if not callable(search):
+            raise UnsupportedDataQuery("Source does not support entity search")
+        return search(query)
+
     def explore_entity(self, raw, context, ledger):
         request = ExploreEntityInput.model_validate(raw)
         identity = self._resolve_identity(context.tenant_id, request.entity_ref)
@@ -352,104 +433,88 @@ class InvestigationToolGateway:
         relations = self.data.find_relations(
             context.tenant_id, entity_id, request.relation_direction
         ) if "relations" in request.include else []
-        resolved, candidate, out_of_scope = self._split_relations_by_host(
-            context, relations, entity_id
-        )
+        relations = [relation for relation in relations if relation.relation_type != "owns"]
+        resolved = [relation for relation in relations if relation.resolution_status == "resolved"]
+        candidate = [relation for relation in relations if relation.resolution_status != "resolved"]
+        alias_candidates = None
+        alias_candidates_next_cursor = None
+        find_aliases = getattr(self.data, "find_alias_candidates", None)
+        if callable(find_aliases):
+            try:
+                alias_candidates, alias_candidates_next_cursor = find_aliases(
+                    context.tenant_id, identity.entity_id,
+                    limit=request.candidate_limit, cursor=request.candidate_cursor,
+                )
+            except UnsupportedDataQuery:
+                pass
         alias_refs = {item.source_id for item in identity.aliases} | {entity_id}
         timeline = []
         if "timeline" in request.include:
-            lower = max(
-                filter(None, [context.scope.start_time, _aware(request.start_time)]),
-                default=None,
-            )
-            upper = min(
-                filter(None, [context.scope.end_time, _aware(request.end_time)]),
-                default=None,
-            )
             timeline_page = self.data.list_entity_timeline(EntityTimelineQuery(
                 tenant_id=context.tenant_id,
                 entity_refs=alias_refs,
-                host_refs=set(context.scope.host_ids),
-                start_time=lower,
-                end_time=upper,
+                host_refs=set(),
+                start_time=_aware(request.start_time),
+                end_time=_aware(request.end_time),
                 cursor=request.cursor,
                 limit=request.limit,
             ))
-            timeline = timeline_page.activities
+            timeline = [item for item in timeline_page.activities if not is_external_assessment(item)]
             next_cursor = timeline_page.next_cursor
         else:
             next_cursor = None
+        observations = None
+        observations_next_cursor = None
+        read_observations = getattr(self.data, "list_entity_observations", None)
+        if callable(read_observations):
+            try:
+                page = read_observations(
+                    identity.entity_id, limit=request.observation_limit, cursor=request.observation_cursor,
+                )
+                observations = page.observations
+                observations_next_cursor = page.next_cursor
+            except UnsupportedDataQuery:
+                pass
+        snapshots = None
+        snapshots_next_cursor = None
+        read_snapshots = getattr(self.data, "list_entity_snapshots", None)
+        if callable(read_snapshots):
+            try:
+                page = read_snapshots(
+                    identity.entity_id, limit=request.snapshot_limit, cursor=request.snapshot_cursor,
+                )
+                snapshots = page.snapshots
+                snapshots_next_cursor = page.next_cursor
+            except UnsupportedDataQuery:
+                pass
+        related_alerts = None
+        related_alerts_next_cursor = None
+        find_alerts = getattr(self.data, "find_entity_alerts", None)
+        if callable(find_alerts):
+            try:
+                page = find_alerts(identity.entity_id, limit=request.alert_limit, cursor=request.alert_cursor)
+                related_alerts, related_alerts_next_cursor = page.records, page.next_cursor
+            except UnsupportedDataQuery:
+                pass
         result = EntityExplorationResult(
             identity=identity if "identity" in request.include else None,
             resolved_relations=resolved,
             candidate_relations=candidate,
-            out_of_scope_relations=out_of_scope,
+            out_of_scope_relations=[],
+            source_alias_candidates=alias_candidates,
+            source_alias_candidates_truncated=alias_candidates_next_cursor is not None,
+            source_alias_candidates_next_cursor=alias_candidates_next_cursor,
+            observations=observations,
+            observations_next_cursor=observations_next_cursor,
+            snapshots=snapshots,
+            snapshots_next_cursor=snapshots_next_cursor,
+            related_alerts=related_alerts,
+            related_alerts_next_cursor=related_alerts_next_cursor,
             timeline=timeline,
             returned_count=len(timeline),
             next_cursor=next_cursor,
         )
         return result
-
-    def _split_relations_by_host(self, context, relations, entity_id):
-        """Split relations into local ones and minimal cross-host clues.
-
-        An endpoint whose host attribution can be determined and is not the
-        alert host is returned as an identifier-only clue: no target
-        attributes, no relation expansion, no target-side timeline.
-        """
-        resolved: list = []
-        candidate: list = []
-        out_of_scope: list[OutOfScopeRelationClue] = []
-        local_hosts = set(context.scope.host_ids)
-        for relation in relations:
-            other = (
-                relation.target_entity_ref
-                if relation.source_entity_ref == entity_id
-                else relation.source_entity_ref
-            )
-            if self._endpoint_host(context, other) not in local_hosts | {None}:
-                out_of_scope.append(OutOfScopeRelationClue(
-                    relation_id=relation.relation_id,
-                    other_endpoint_ref=other,
-                ))
-                continue
-            if relation.resolution_status == "resolved":
-                resolved.append(relation)
-            else:
-                candidate.append(relation)
-        return resolved, candidate, out_of_scope
-
-    def _endpoint_host(self, context, endpoint_ref: str) -> str | None:
-        """Deterministically attribute an endpoint ref to a host, if possible.
-
-        Returns None when the ref carries no host attribution (shared entities
-        such as external endpoints or packages).
-        """
-        identity = self._resolve_identity_of_ref(context.tenant_id, endpoint_ref)
-        if identity is not None:
-            if identity.attributes.get("host_ref"):
-                return str(identity.attributes["host_ref"])
-            if identity.entity_type == "host":
-                for alias in identity.aliases:
-                    source = alias.source_id
-                    if source in context.scope.host_ids:
-                        return source
-                    if source.startswith("host:") and source[5:] in context.scope.host_ids:
-                        return source[5:]
-                return None
-            for alias in identity.aliases:
-                source = alias.source_id
-                for host in context.scope.host_ids:
-                    if source == host or source == f"host:{host}" or f":{host}:" in source:
-                        return host
-            return None
-        # Unresolvable opaque refs fall back to structural attribution.
-        for host in context.scope.host_ids:
-            if endpoint_ref == host or endpoint_ref == f"host:{host}" or f":{host}:" in endpoint_ref:
-                return host
-        if endpoint_ref.startswith(("process:", "file:", "host:")) and endpoint_ref.count(":") >= 2:
-            return endpoint_ref.split(":")[1]
-        return None
 
     def _resolve_identity(self, tenant_id: str, ref: str):
         """Resolve an entity by entity_id first, then by alias source_id.
@@ -477,11 +542,21 @@ class InvestigationToolGateway:
                 raise DataAccessError(f"Unknown activity reference: {activity_ref}")
             activity = raw_record.activity
             payload = raw_record.payload
+            missing_field_paths = []
+            available_field_paths = []
             if request.field_paths:
-                payload = {
-                    path: value for path in request.field_paths
-                    if (value := self._field_path(payload, path)) is not None
-                }
+                available_field_paths = sorted(str(key) for key in payload)
+                if isinstance(payload.get("data"), dict):
+                    available_field_paths.extend(sorted(f"data.{key}" for key in payload["data"]))
+                missing = object()
+                selected = {}
+                for path in request.field_paths:
+                    value = self._field_path(payload, path, missing=missing)
+                    if value is missing:
+                        missing_field_paths.append(path)
+                    else:
+                        selected[path] = value
+                payload = selected
             records.append(RawRecordView(
                 activity_ref=activity_ref,
                 raw_record_ref=activity.raw_record_ref,
@@ -489,6 +564,9 @@ class InvestigationToolGateway:
                 source_record_id=activity.source_record_id,
                 observed_at=activity.observed_at,
                 payload=payload,
+                field_selection_applied=bool(request.field_paths),
+                missing_field_paths=missing_field_paths,
+                available_field_paths=available_field_paths,
             ))
         result = RawRecordResult(
             records=records,
@@ -566,7 +644,7 @@ class InvestigationToolGateway:
         }, []
 
     @staticmethod
-    def _field_path(payload: dict[str, Any], path: str):
+    def _field_path(payload: dict[str, Any], path: str, *, missing=None):
         # Raw records are event envelopes whose business fields live under
         # ``data``. Models ask for bare field names ("remote_ip"), so retry a
         # missed top-level path under the ``data.`` prefix instead of silently
@@ -575,11 +653,11 @@ class InvestigationToolGateway:
             current: Any = payload
             for part in candidate.strip(".").split("."):
                 if not isinstance(current, dict) or part not in current:
-                    return None
+                    return missing
                 current = current[part]
             return current
 
         value = walk(path)
-        if value is None and not path.startswith("data."):
+        if value is missing and not path.startswith("data."):
             value = walk(f"data.{path}")
         return value

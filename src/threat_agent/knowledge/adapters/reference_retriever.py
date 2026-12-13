@@ -91,15 +91,15 @@ _CORPUS: dict[KnowledgeSourceCategory, list[_CorpusEntry]] = {
         ),
         _entry(
             knowledge_id="ke-judgment-002", version="2026.02", chunk_id="c1",
-            title="无签名二进制写入系统路径的经验顺序",
+            title="二进制写入系统路径的经验顺序",
             summary="先验证写入来源进程，再评估执行证据，最后看清除痕迹行为。",
             content=(
-                "经验顺序：无签名二进制出现在系统路径时，先查写入该文件的进程与其父进程，"
+                "经验顺序：二进制出现在系统路径时，先查写入该文件的进程与其父进程，"
                 "再确认该文件是否被执行（文件活动 operation=execute），最后检查执行后是否伴随"
                 "日志清理或自删除行为。跳过写入来源直接定性容易把部署工具误判为恶意。"
             ),
             source_uri="internal://judgment-experience/ke-judgment-002",
-            keywords=["无签名", "系统路径", "写入", "执行", "二进制", "父进程"],
+            keywords=["文件写入", "系统路径", "写入", "执行", "二进制", "父进程"],
             base_score=0.86,
         ),
         _entry(
@@ -164,7 +164,7 @@ _CORPUS: dict[KnowledgeSourceCategory, list[_CorpusEntry]] = {
             summary="攻击者创建或篡改系统服务实现开机自启与权限提升。",
             content=(
                 "ATT&CK T1547.005：攻击者通过新建或修改系统服务（如 systemd unit）实现"
-                "持久化。取证要点：服务单元文件的新建/修改记录、服务二进制路径与签名状态、"
+                "持久化。取证要点：服务单元文件的新建/修改记录、服务可执行文件路径及实际启动实例、"
                 "服务启动账户与依赖关系。"
             ),
             source_uri="https://attack.mitre.org/techniques/T1547/005",

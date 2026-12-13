@@ -23,8 +23,10 @@ ReportValidationIssueCode = Literal[
     "verdict_without_support",
     "query_boundary_not_executed",
     "host_assertion_out_of_scope",
+    "host_assertion_unverified",
     "time_assertion_out_of_scope",
     "relation_not_confirmed",
+    "semantic_unsupported_claim",
 ]
 
 
@@ -47,6 +49,48 @@ _MATERIAL_STATEMENT_SECTIONS = (
 )
 
 
+BEHAVIOR_JUDGMENT_RULE = (
+    "独立研判本次执行实例的行为、对象和结果。外部平台结论、信誉、黑白名单、签名和软件包归属"
+    "均不能作为良恶定性、排除风险或提高风险的依据；不要为定性主动查询这些标签。"
+    "从实际发生的行为寻找反证，关键因果无法核实时写明缺口。"
+)
+
+
+def is_external_assessment(activity) -> bool:
+    if activity.activity_type == "package":
+        return activity.operation in {"ownership_observed", "signature_observed"}
+    return (
+        activity.extension.get("source_domain") == "reputation"
+        or activity.extension.get("source_event_type") in {
+            "approved_endpoint", "package_provenance", "file_reputation", "source_assessment",
+        }
+    )
+
+
+def external_assessment_refs(state: InvestigationState) -> set[str]:
+    """Include aliases so query and entity projections cannot launder a label."""
+    ledger = state.tool_ledger
+    excluded = {
+        activity.activity_id
+        for result in ledger.entity_results for activity in result.timeline
+        if is_external_assessment(activity)
+    }
+    for result in ledger.query_results:
+        excluded.update(a.activity_id for a in result.activities if is_external_assessment(a))
+        excluded.update(r.evidence_id for r in result.evidence_references if r.activity_ref in excluded)
+        if (result.activities or result.execution_boundary.excluded_assessment_count) and all(
+            a.activity_id in excluded for a in result.activities
+        ):
+            excluded.add(result.query_id)
+    for result in ledger.entity_results:
+        for relation in (*result.resolved_relations, *result.candidate_relations):
+            if relation.relation_type == "owns" or (
+                relation.supporting_activity_refs and set(relation.supporting_activity_refs) <= excluded
+            ):
+                excluded.add(relation.relation_id)
+    return excluded
+
+
 def authorized_evidence_refs(state: InvestigationState) -> set[str]:
     """Every identifier the run may legitimately cite in a report."""
 
@@ -59,11 +103,23 @@ def authorized_evidence_refs(state: InvestigationState) -> set[str]:
             refs.add(result.identity.entity_id)
         refs.update(item.relation_id for item in result.resolved_relations)
         refs.update(item.relation_id for item in result.candidate_relations)
-    return refs
+    return refs - external_assessment_refs(state)
 
 
 def executed_query_ids(state: InvestigationState) -> set[str]:
     return {item.query_id for item in state.tool_ledger.query_results}
+
+
+def observed_host_refs(state: InvestigationState) -> set[str]:
+    """Hosts declared by the case or present in data actually returned to the run."""
+    refs = set(state.scope.host_ids)
+    for result in state.tool_ledger.query_results:
+        refs.update(host for item in result.activities if (host := getattr(item, "host_ref", None)))
+    for result in state.tool_ledger.entity_results:
+        refs.update(host for item in result.timeline if (host := getattr(item, "host_ref", None)))
+        if result.identity and result.identity.attributes.get("host_ref"):
+            refs.add(str(result.identity.attributes["host_ref"]))
+    return refs
 
 
 def resolved_relation_ids(state: InvestigationState) -> set[str]:
@@ -85,9 +141,8 @@ def candidate_relation_ids(state: InvestigationState) -> set[str]:
 def known_out_of_scope_refs(state: InvestigationState) -> set[str]:
     """Objects the model has seen (as clues) but must never cite as evidence.
 
-    Cross-host relations surface during authorized exploration as
-    identifier-only clues; citing them as report evidence would assert facts
-    about hosts the run never investigated.
+    Older results can contain identifier-only clues. They do not become
+    evidence unless a subsequent query actually returns them.
     """
 
     refs: set[str] = set()
@@ -104,9 +159,9 @@ class ReportGroundingValidator:
     def validate(self, state: InvestigationState, draft: ReportDraft) -> list[ReportValidationIssue]:
         issues: list[ReportValidationIssue] = []
         authorized = authorized_evidence_refs(state)
-        forbidden = known_out_of_scope_refs(state)
+        forbidden = known_out_of_scope_refs(state) | external_assessment_refs(state)
         queries = executed_query_ids(state)
-        statement_support_universe = authorized | queries
+        statement_support_universe = (authorized | queries) - external_assessment_refs(state)
 
         issues.extend(self._check_cited_refs(
             draft, authorized, forbidden, statement_support_universe,
@@ -114,7 +169,13 @@ class ReportGroundingValidator:
         issues.extend(self._check_verdict_support(draft))
         issues.extend(self._check_statement_support(draft, statement_support_universe))
         issues.extend(self._check_query_boundaries(draft, queries))
-        issues.extend(self._check_scope_assertions(draft, state))
+        unknown_hosts = sorted(set(draft.asserted_host_refs) - observed_host_refs(state))
+        if unknown_hosts:
+            issues.append(ReportValidationIssue(
+                code="host_assertion_unverified", location="asserted_host_refs",
+                invalid_refs=unknown_hosts,
+                message=f"报告包含案件及查询结果中未出现的主机: {unknown_hosts}",
+            ))
         issues.extend(self._check_relations(draft, state))
         return issues
 
@@ -160,6 +221,13 @@ class ReportGroundingValidator:
                 check(
                     statement.supporting_refs,
                     f"{section}[{statement.statement_id}].supporting_refs",
+                    statement_universe,
+                )
+        for step in draft.attack_chain:
+            if step.supporting_refs:
+                check(
+                    step.supporting_refs,
+                    f"attack_chain[{step.step_id}].supporting_refs",
                     statement_universe,
                 )
         return issues
@@ -213,47 +281,12 @@ class ReportGroundingValidator:
         return []
 
     @staticmethod
-    def _check_scope_assertions(
-        draft: ReportDraft, state: InvestigationState
-    ) -> list[ReportValidationIssue]:
-        issues: list[ReportValidationIssue] = []
-        outside_hosts = sorted(set(draft.asserted_host_refs) - set(state.scope.host_ids))
-        if outside_hosts:
-            issues.append(ReportValidationIssue(
-                code="host_assertion_out_of_scope",
-                location="asserted_host_refs",
-                invalid_refs=outside_hosts,
-                message=f"报告主机断言超出授权 Scope: {outside_hosts}",
-            ))
-        if (
-            draft.asserted_start is not None
-            and state.scope.start_time is not None
-            and draft.asserted_start < state.scope.start_time
-        ):
-            issues.append(ReportValidationIssue(
-                code="time_assertion_out_of_scope",
-                location="asserted_start",
-                message="报告开始时间超出授权 Scope",
-            ))
-        if (
-            draft.asserted_end is not None
-            and state.scope.end_time is not None
-            and draft.asserted_end > state.scope.end_time
-        ):
-            issues.append(ReportValidationIssue(
-                code="time_assertion_out_of_scope",
-                location="asserted_end",
-                message="报告结束时间超出授权 Scope",
-            ))
-        return issues
-
-    @staticmethod
     def _check_relations(
         draft: ReportDraft, state: InvestigationState
     ) -> list[ReportValidationIssue]:
         issues: list[ReportValidationIssue] = []
         candidates = candidate_relation_ids(state)
-        resolved = resolved_relation_ids(state)
+        resolved = resolved_relation_ids(state) - external_assessment_refs(state)
         as_confirmed = sorted(set(draft.confirmed_relation_refs) & candidates)
         if as_confirmed:
             issues.append(ReportValidationIssue(

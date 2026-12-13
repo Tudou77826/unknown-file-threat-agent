@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 
 from pydantic import Field, field_validator, model_validator
 
-from ...contracts import ReportStatement
+from ...contracts import AttackChainStep, ReportStatement
 from ...contracts.investigation import CandidateVerdict
 from ...shared import StrictModel
 
@@ -23,6 +23,7 @@ class ReportDraft(StrictModel):
     executive_summary: str = Field(min_length=1)
     current_situation: list[ReportStatement] = Field(default_factory=list)
     affected_scope: list[ReportStatement] = Field(default_factory=list)
+    attack_chain: list[AttackChainStep] = Field(default_factory=list)
     key_evidence: list[ReportStatement] = Field(default_factory=list)
     supporting_evidence_refs: list[str] = Field(default_factory=list)
     counter_evidence: list[ReportStatement] = Field(default_factory=list)

@@ -60,6 +60,7 @@ class DebugServicePort(Protocol):
 class EventServicePort(Protocol):
     def list_events(self) -> list: ...
     def event_detail(self, event_id: str) -> dict: ...
+    def scene_alert(self, event_id: str, alert_id: str) -> dict: ...
     def data_sources(self, event_id: str | None = None) -> list: ...
     def data_samples(self, activity_type: str, limit: int = 20) -> list: ...
     def search_entities(self, *, text="", entity_type=None, limit=50, cursor=None) -> dict: ...
@@ -608,6 +609,21 @@ def create_app(
         except KeyError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
 
+    @app.post("/api/events/{event_id}/alerts/{alert_id}/investigate", status_code=202)
+    def investigate_scene_alert(event_id: str, alert_id: str) -> dict[str, str]:
+        resolve = getattr(event_service, "scene_alert", None)
+        if not callable(resolve) or demo_run_service is None:
+            raise HTTPException(status_code=503, detail="调查服务尚未配置")
+        try:
+            alert = resolve(event_id, alert_id)
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail="找不到当前场景的告警") from error
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+        # Source alerts are already stored. Manual intake would create a second copy.
+        run_id = demo_run_service.start_alert(alert)
+        return {"run_id": run_id, "status": "queued", "location": f"/api/runs/{run_id}"}
+
     @app.get("/api/events/{event_id}/graph")
     def event_graph_route(
         event_id: str,
@@ -631,6 +647,7 @@ def create_app(
         q: str = "",
         page: int = 1,
         page_size: int = 30,
+        job_id: str | None = None,
     ) -> dict[str, Any]:
         fn = getattr(event_service, "event_activities", None)
         if not callable(fn):
@@ -643,6 +660,7 @@ def create_app(
                 q=q,
                 page=page,
                 page_size=page_size,
+                **({"job_id": job_id} if job_id else {}),
             )
         except KeyError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
@@ -772,6 +790,8 @@ def create_app(
             detail = event_service.event_detail(event_id)
         except KeyError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
+        if detail.get("kind") == "report_exports":
+            return pages.render_report_scene(detail)
         sources = event_service.data_sources(event_id)
         domain_zh = {
             "process": "进程与命令", "network": "网络连接", "socket": "网络收发",

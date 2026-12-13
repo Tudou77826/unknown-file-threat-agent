@@ -9,6 +9,7 @@ outputs/
 log/
 downloads/
 outputs-serve.log
+demo-service.*.log
 
 # raw collection bundles (lab artifacts, not source)
 attack_lab/bundles_*/

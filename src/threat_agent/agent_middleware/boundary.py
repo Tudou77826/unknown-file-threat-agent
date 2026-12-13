@@ -164,8 +164,7 @@ class BoundaryMiddleware(AgentMiddleware[BoundaryState, ContextT, ResponseT]):
         try:
             self.policy.authorize(context.tool_name, context.arguments, context.ledger)
         except BoundaryViolationError as violation:
-            self._emit_denial(context.tool_name, violation, "authorize")
-            return violation.rejection.as_tool_message(context.call_id)
+            return self._emit_denial(context, violation, "authorize")
         result = handler(request)
         return self._validated_result(context, result)
 
@@ -178,8 +177,7 @@ class BoundaryMiddleware(AgentMiddleware[BoundaryState, ContextT, ResponseT]):
         try:
             self.policy.authorize(context.tool_name, context.arguments, context.ledger)
         except BoundaryViolationError as violation:
-            self._emit_denial(context.tool_name, violation, "authorize")
-            return violation.rejection.as_tool_message(context.call_id)
+            return self._emit_denial(context, violation, "authorize")
         result = await handler(request)
         return self._validated_result(context, result)
 
@@ -214,9 +212,9 @@ class BoundaryMiddleware(AgentMiddleware[BoundaryState, ContextT, ResponseT]):
                 for message in messages
             ]
         except BoundaryViolationError as violation:
-            self._emit_denial(context.tool_name, violation, "validate")
+            denied = self._emit_denial(context, violation, "validate")
             validated = [
-                violation.rejection.as_tool_message(context.call_id)
+                denied
                 if _is_call_result(message, context.call_id)
                 else message
                 for message in messages
@@ -235,21 +233,25 @@ class BoundaryMiddleware(AgentMiddleware[BoundaryState, ContextT, ResponseT]):
         return Command(update=update)
 
     def _emit_denial(
-        self, tool_name: str, violation: BoundaryViolationError, phase: str
-    ) -> None:
+        self, context: "_CallContext", violation: BoundaryViolationError, phase: str
+    ) -> ToolMessage:
         rejection = violation.rejection
+        denied = rejection.as_tool_message(context.call_id)
         self.on_event(
             MiddlewareEvent(
                 "boundary_denied",
-                tool_name=tool_name,
+                tool_name=context.tool_name,
                 detail={
                     "phase": phase,
+                    "tool_call_id": context.call_id,
+                    "tool_output": denied.content,
                     "error_code": rejection.code,
                     "error_message": rejection.message,
                     "resource_refs": list(rejection.resource_refs),
                 },
             )
         )
+        return denied
 
 
 class _CallContext:

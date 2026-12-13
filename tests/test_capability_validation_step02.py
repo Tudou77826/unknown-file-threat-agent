@@ -36,7 +36,8 @@ AUDIT_LOG = "\n".join(
         'type=EXECVE msg=audit(1760000000.100:101): argc=3 a0="' + WS + '/payload.elf" a1="127.0.0.1" a2="8443"',
         'type=PATH msg=audit(1760000000.100:101): item=0 name="' + WS + '/payload.elf" inode=601 dev=fd:00 mode=0100755 ouid=0 ogid=0 rdev=00:00 nametype=NORMAL',
         # connect to 127.0.0.1:8443 (sockaddr 0200 20FB 7F000001)
-        'type=SYSCALL msg=audit(1760000000.300:102): arch=c000003e syscall=42 success=yes exit=0 a0=3 a1=020020FB7F000001 a2=10 items=0 ppid=900 pid=1001 auid=0 uid=0 gid=0 euid=0 suid=0 fsuid=0 egid=0 sgid=0 fsgid=0 tty=pts0 ses=1 comm="payload.elf" exe="' + WS + '/payload.elf" key="secval"',
+        'type=SYSCALL msg=audit(1760000000.300:102): arch=c000003e syscall=42 success=yes exit=0 a0=3 a1=7ffd0001 a2=10 items=0 ppid=900 pid=1001 auid=0 uid=0 gid=0 euid=0 suid=0 fsuid=0 egid=0 sgid=0 fsgid=0 tty=pts0 ses=1 comm="payload.elf" exe="' + WS + '/payload.elf" key="secval"',
+        'type=SOCKADDR msg=audit(1760000000.300:102): saddr=020020FB7F0000010000000000000000',
         # shell command (hex-encoded "cat /etc/shadow")
         "type=USER_CMD msg=audit(1760000000.400:103): pid=1200 uid=0 auid=0 msg='cwd=\"/root\" cmd=636174202F6574632F736861646F77 terminal=pts0 res=success'",
         # outside the capture window — must be dropped
@@ -58,6 +59,8 @@ def test_parse_auditd_classifies_probe_kinds_and_window():
     net = next(e for e in envelopes if e.kind == "network")
     assert net.payload["remote_ip"] == "127.0.0.1"
     assert net.payload["remote_port"] == 8443
+    assert net.payload["protocol"] is None
+    assert net.payload["outcome"] == "success"
     cmd = next(e for e in envelopes if e.kind == "command")
     assert cmd.payload["cmd"] == "cat /etc/shadow"
     proc = next(e for e in envelopes if e.kind == "process" and e.payload["pid"] == 1001)
@@ -87,6 +90,13 @@ def test_projector_batch_anchors_hash_and_derives_relations():
     assert file_event["data"]["acting_process_ref"].startswith(f"process:{HOST}:1000:")
     net = by_type["network_connection"][0]
     assert net["subject_refs"][1] == "endpoint:127.0.0.1:8443"
+    assert net["data"]["protocol"] is None and net["data"]["outcome"] == "success"
+
+
+def test_connect_does_not_treat_syscall_pointer_as_a_sockaddr():
+    line = ('type=SYSCALL msg=audit(1760000000.300:102): syscall=42 success=yes '
+            'exit=0 a1=020020FB7F000001 pid=1001 ppid=900 exe="/usr/bin/x"')
+    assert parse_auditd_lines([line], host_id=HOST) == []
 
 
 def test_projector_derives_systemd_events_from_unit_writes():

@@ -66,8 +66,8 @@ def test_database_activities_and_ir_context_can_be_composed(tmp_path):
         )
         ledger = InvestigationToolLedger()
         result = gateway.invoke("query_process_activities", {}, context, ledger)
-        assert [activity.activity_id for activity in result.activities] == ["activity-p1"]
-        assert ledger.authorized_activity_refs == ["activity-p1"]
+        assert [activity.activity_id for activity in result.activities] == ["activity-p1", "activity-p2"]
+        assert ledger.authorized_activity_refs == ["activity-p1", "activity-p2"]
         raw = gateway.invoke("get_raw_records", {"activity_refs": ["activity-p1"]}, context, ledger)
         assert raw.records[0].source_record_id == "p1"
         reputation = data.query_file_reputation(_context(), FILE_HASH)
@@ -169,13 +169,12 @@ def test_source_access_errors_are_preserved():
 
 
 @pytest.mark.parametrize("overrides", [{"host_ref": "host-2"}, {"tenant_id": "tenant-b"}])
-def test_new_queries_reject_out_of_scope_source_records(overrides):
+def test_new_queries_do_not_reject_other_hosts_or_source_partitions(overrides):
     data = SituationalAwarenessDataAdapter(alerts=lambda query: QueryPage(records=[_alert(**overrides)]))
-    with pytest.raises(DataAccessError):
-        data.query_alerts(_query())
+    assert data.query_alerts(_query()).records[0] == _alert(**overrides)
 
 
-def test_asset_scope_is_checked_before_read_and_results_are_not_fabricated():
+def test_asset_query_can_request_another_host_and_does_not_fabricate_results():
     calls = []
 
     def asset(context, host_ref):
@@ -183,11 +182,9 @@ def test_asset_scope_is_checked_before_read_and_results_are_not_fabricated():
         return None
 
     data = SituationalAwarenessDataAdapter(asset_info=asset)
-    with pytest.raises(DataAccessError):
-        data.get_asset_info(_context(), "host-2")
-    assert calls == []
+    assert data.get_asset_info(_context(), "host-2") is None
     assert data.get_asset_info(_context(), "host-1") is None
-    assert calls == ["host-1"]
+    assert calls == ["host-2", "host-1"]
 
 
 def test_asset_and_source_assessment_keep_source_semantics():
@@ -234,8 +231,7 @@ def test_reputation_cannot_claim_a_match_in_an_unqueried_list():
 
 
 def test_query_validates_scope_and_page_size():
-    with pytest.raises(ValidationError):
-        AlertQuery(tenant_id=TENANT, scope=Scope(host_ids=[]))
+    assert AlertQuery(tenant_id=TENANT, scope=Scope(host_ids=[])).scope.host_ids == []
     with pytest.raises(ValidationError):
         _query(limit=0)
     with pytest.raises(ValidationError):

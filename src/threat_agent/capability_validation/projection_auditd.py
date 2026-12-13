@@ -20,6 +20,7 @@ workspace digest manifest; DNS and byte counts are out of probe scope.
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import re
 from collections import defaultdict
@@ -77,8 +78,8 @@ def _decode_arg(value: str) -> str:
     return value
 
 
-def _parse_sockaddr(hex_addr: str) -> tuple[str, int, str] | None:
-    """a1= hex sockaddr → (ip, port, protocol); AF_INET/AF_INET6 only."""
+def _parse_sockaddr(hex_addr: str) -> tuple[str, int] | None:
+    """Decode an audit SOCKADDR record; it does not identify TCP or UDP."""
 
     try:
         raw = bytes.fromhex(hex_addr)
@@ -89,9 +90,9 @@ def _parse_sockaddr(hex_addr: str) -> tuple[str, int, str] | None:
     family = int.from_bytes(raw[0:2], "little")
     port = int.from_bytes(raw[2:4], "big")
     if family == 2 and len(raw) >= 8:
-        return ".".join(str(b) for b in raw[4:8]), port, "tcp"
+        return str(ipaddress.IPv4Address(raw[4:8])), port
     if family == 10 and len(raw) >= 24:
-        return "ipv6:" + ":".join(f"{int.from_bytes(raw[i:i+2], 'big'):x}" for i in range(8, 24, 2)), port, "tcp6"
+        return str(ipaddress.IPv6Address(raw[8:24])), port
     return None
 
 
@@ -208,14 +209,17 @@ def _classify(
             return None  # reads are out of probe scope
         return RawTelemetryEnvelope(kind="file", collector=collector, payload=payload, **base)
     if call == "connect":
-        parsed = _parse_sockaddr(syscall.get("a1", ""))
+        # SYSCALL.a1 is a userspace pointer, not the sockaddr bytes.
+        addresses = records.get("SOCKADDR", [])
+        parsed = _parse_sockaddr(addresses[0].get("saddr", "")) if addresses else None
         if parsed is None:
             return None
-        ip, port, protocol = parsed
+        ip, port = parsed
         return RawTelemetryEnvelope(
             kind="network",
             collector=collector,
-            payload={**common, "remote_ip": ip, "remote_port": port, "protocol": protocol},
+            payload={**common, "remote_ip": ip, "remote_port": port,
+                     "protocol": None, "outcome": "success"},
             **base,
         )
     if call in {"setuid", "setgid", "mount"}:
@@ -435,6 +439,8 @@ class AuditDProjector:
             "remote_port": int(payload["remote_port"]),
             "protocol": payload.get("protocol", "tcp"),
         }
+        if payload.get("outcome") in {"success", "failure", "unknown"}:
+            data["outcome"] = payload["outcome"]
         # 轮询器聚合元数据（settle_case）：同一四元组的观测次数与首末时间，
         # 承载"周期性多次外连"的证据（回连类案例的定性依据）。
         meta = payload.get("_poll_meta")

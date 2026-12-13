@@ -21,8 +21,6 @@ class DataQueryContext(TenantContractModel):
 
     @model_validator(mode="after")
     def validate_scope(self) -> "DataQueryContext":
-        if not self.scope.host_ids:
-            raise ValueError("A data query requires an explicit host scope")
         if (self.scope.start_time is not None and self.scope.end_time is not None
                 and self.scope.start_time > self.scope.end_time):
             raise ValueError("scope.start_time cannot be after scope.end_time")
@@ -79,6 +77,26 @@ class UnknownFileAlert(SourceRecord):
     parent_pid: int | None = Field(default=None, ge=0)
     process_name: str | None = None
     container_id: str | None = None
+
+
+class SearchAlertsInput(StrictModel):
+    """Optional search filters; an omitted field does not limit the data."""
+
+    host_refs: list[str] = Field(default_factory=list)
+    start_time: datetime | None = None
+    end_time: datetime | None = None
+    limit: int = Field(default=50, ge=1, le=200)
+    cursor: str | None = None
+
+
+class AlertClueQueryResult(StrictModel):
+    """Source alerts are clues until verified through evidence queries."""
+
+    query_conditions: SearchAlertsInput
+    records: list[UnknownFileAlert] = Field(default_factory=list)
+    returned_count: int = Field(ge=0)
+    next_cursor: str | None = None
+    observation: str
 
 
 class ReputationMatch(StrictModel):

@@ -12,6 +12,8 @@ from ..domain.models import InvestigationState
 from .memory_store import MemoryStore
 from .report_draft import ReportDraft
 from .report_validation import (
+    BEHAVIOR_JUDGMENT_RULE,
+    external_assessment_refs,
     ReportValidationIssue,
     executed_query_ids,
 )
@@ -180,10 +182,10 @@ def report_context(
         "case_id": state.case_id,
         "case_background": {
             "case_input": dict(state.raw_input),
-            "authorized_scope": state.scope.model_dump(mode="json"),
+            "initial_case_scope": state.scope.model_dump(mode="json"),
             "initial_entities": [item.model_dump(mode="json") for item in state.entities],
         },
-        "authorized_scope": state.scope.model_dump(mode="json"),
+        "initial_case_scope": state.scope.model_dump(mode="json"),
         "entities": [item.model_dump(mode="json") for item in state.entities],
         "archive_cards": _archive_cards(memory_store),
         # Not-yet-archived tail: full-fidelity ledger entries.
@@ -216,9 +218,9 @@ def report_context(
             "judge data sufficiency yourself; the data layer provides no Coverage grade",
             "candidate entity relations may guide investigation but cannot be stated as confirmed",
             "all material claims must cite a supplied evidence_id or activity_id",
-            "authorized_scope.allowed_domains are permissions, not proof that those domains were queried",
+            "initial_case_scope is case context, not a limit on investigation or proof of queried domains",
             "only query_results represent successful queries; failed tool traces must be stated as limitations",
-            "cross-host leads are out of investigation scope: record them only as unresolved_questions or limitations, never as confirmed facts about target hosts",
+            "cross-host findings may be reported when supported by queried evidence; unverified leads are not confirmed facts",
             "key_evidence is a list of ReportStatement; put each key judgment basis as one statement citing its evidence",
             "write all natural-language content in Simplified Chinese",
             "archive_cards carry the investigator's stage conclusions and negatives for already-archived intervals; "
@@ -251,9 +253,12 @@ def evidence_catalog(state: InvestigationState) -> dict[str, Any]:
     content never enters the rejudgment context.
     """
 
+    excluded = external_assessment_refs(state)
     activities = []
     for result in state.tool_ledger.query_results:
         for activity in result.activities:
+            if activity.activity_id in excluded:
+                continue
             activities.append({
                 "activity_id": activity.activity_id,
                 "type": activity.activity_type,
@@ -272,9 +277,9 @@ def evidence_catalog(state: InvestigationState) -> dict[str, Any]:
         for item in result.resolved_relations
     ]
     return {
-        "citable_activity_ids": sorted(state.tool_ledger.authorized_activity_refs),
-        "citable_evidence_ids": sorted(evidence_ids),
-        "citable_relation_ids": sorted(relations),
+        "citable_activity_ids": sorted(set(state.tool_ledger.authorized_activity_refs) - excluded),
+        "citable_evidence_ids": sorted(set(evidence_ids) - excluded),
+        "citable_relation_ids": sorted(set(relations) - excluded),
         "activity_summaries": activities,
         "executed_query_ids": sorted(executed_query_ids(state)),
     }
@@ -305,15 +310,16 @@ class StructuredReportComposer:
         # its whitelist-driven path and never reads the store.
         self.memory_store = memory_store
         schema = json.dumps(ReportDraft.model_json_schema(), ensure_ascii=False)
-        self.system_prompt = (
+        self.system_prompt = BEHAVIOR_JUDGMENT_RULE + (
             "你是未知文件安全调查的主研判模型。基于给定查询接口、实际执行边界、活动与实体关系，"
             "输出结构化简体中文调查报告。不得把查询空结果直接解释为行为未发生，"
+            "没有执行过的查询只能写为未调查，不得表述为未观察到；观察结论须限定在实际查询范围内。"
             "不得引用输入外对象，不得把 candidate 关系写成已确认关系。最终威胁判断和数据充分性由你负责。"
             "只输出符合下列 ReportDraft JSON Schema 的 JSON 对象，不得增加字段：" + schema
         )
-        self.rejudge_system_prompt = (
+        self.rejudge_system_prompt = BEHAVIOR_JUDGMENT_RULE + (
             "你是未知文件安全调查的重新研判模型。上一版报告草稿未通过发布校验，"
-            "你将收到结构化校验问题、当前授权 Scope 和本次运行合法证据的白名单。"
+            "你将收到结构化校验问题、案件初始上下文和本次运行合法证据的白名单。"
             "规则：只能引用白名单中的 ID，不得构造或模糊匹配引用；"
             "引用、事实陈述和结论是一个语义整体，任一单元包含非法引用时必须重写或删除整个单元"
             "（Verdict 单元＝verdict/executive_summary/threat_scenarios/key_evidence 及报告级引用；"
@@ -351,7 +357,7 @@ class StructuredReportComposer:
                 }
                 for issue in issues
             ],
-            "authorized_scope": state.scope.model_dump(mode="json"),
+            "initial_case_scope": state.scope.model_dump(mode="json"),
             "authorized_evidence": evidence_catalog(state),
             "constraint": "只可引用 authorized_evidence 白名单中的 ID；允许改变结论",
         }, ensure_ascii=False)
@@ -455,6 +461,7 @@ class ReportPublisher:
             verdict=draft.verdict, threat_scenarios=draft.threat_scenarios,
             executive_summary=draft.executive_summary,
             current_situation=draft.current_situation, affected_scope=draft.affected_scope,
+            attack_chain=draft.attack_chain,
             key_evidence=draft.key_evidence,
             supporting_evidence_refs=draft.supporting_evidence_refs,
             counter_evidence=draft.counter_evidence,
@@ -477,8 +484,8 @@ class DeterministicFallbackBuilder:
     """
 
     FALLBACK_SUMMARY = (
-        "本次调查未能发布可追溯的正式研判报告：报告引用与结论的接地校验未在预算内通过。"
-        "系统不保留任何原结论或事实断言，当前唯一可信状态是证据不足。"
+        "本次调查未能发布可追溯的正式研判报告：报告引用或内容核对未在预算内通过。"
+        "系统不发布原结论或事实断言；这表示报告未通过核对，不能据此认定底层没有证据。"
         "请重新生成报告或补充调查后重新研判。"
     )
 

@@ -225,13 +225,17 @@ def test_boundary_events_emitted_in_order():
         AIMessage(content="done"),
     )
     events: list[MiddlewareEvent] = []
-    _agent(model, events).invoke({"messages": [HumanMessage("q")]})
+    result = _agent(model, events).invoke({"messages": [HumanMessage("q")]})
     kinds = [(event.kind, event.detail.get("error_code")) for event in events]
     assert ("boundary_authorized", None) in kinds
     assert ("boundary_denied", "host_out_of_scope") in kinds
     denied = [e for e in events if e.kind == "boundary_denied"]
     assert denied[0].detail["phase"] == "authorize"
     assert denied[0].tool_name == "lookup"
+    tool_messages = [m for m in result["messages"] if isinstance(m, ToolMessage)]
+    rejected = next(m for m in tool_messages if m.status == "error")
+    assert denied[0].detail["tool_call_id"] == rejected.tool_call_id
+    assert denied[0].detail["tool_output"] == rejected.content
 
 
 def test_async_agent_path_enforces_boundary_too():

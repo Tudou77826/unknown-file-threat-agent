@@ -3,12 +3,9 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from pathlib import Path
 
-import pytest
-
 from threat_agent.contracts import DatasetManifest, ProcessActivityQuery, Scope
 from threat_agent.data_foundation import (
     BatchIngestionService,
-    DataAccessError,
     ReferenceEventParser,
     SQLiteActivityQueryAdapter,
     SQLiteActivityStore,
@@ -22,7 +19,7 @@ def _manifest() -> DatasetManifest:
     return DatasetManifest(
         tenant_id="tenant-a", dataset_id="dataset", dataset_version="1",
         batch_id="batch", source_system="reference", connector_version="1",
-        parser_name="reference-event", parser_version="1.0",
+        parser_name="reference-event", parser_version=ReferenceEventParser.version,
     )
 
 
@@ -116,10 +113,12 @@ def test_empty_query_is_only_an_observed_zero_result(tmp_path: Path):
         store.close()
 
 
-def test_scope_expansion_is_rejected_instead_of_silently_applied(tmp_path: Path):
+def test_explicit_host_filter_can_differ_from_case_context(tmp_path: Path):
     store = SQLiteActivityStore(tmp_path / "activities.sqlite")
     try:
-        with pytest.raises(DataAccessError):
-            SQLiteActivityQueryAdapter(store).query_process(_query(host_refs=["host-2"]))
+        _seed(store)
+        result = SQLiteActivityQueryAdapter(store).query_process(_query(host_refs=["host-2"]))
+        assert result.activities == []
+        assert result.execution_boundary.applied_scope.host_refs == ["host-2"]
     finally:
         store.close()

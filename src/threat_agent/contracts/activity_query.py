@@ -32,7 +32,7 @@ class ActivityQueryBase(ContractModel):
 class ProcessActivityQuery(ActivityQueryBase):
     activity_type: Literal["process"] = "process"
     process_refs: list[str] = Field(default_factory=list)
-    operations: list[Literal["create", "execute", "terminate"]] = Field(default_factory=list)
+    operations: list[Literal["create", "execute", "terminate", "observe"]] = Field(default_factory=list)
     executable: str | None = None
 
 

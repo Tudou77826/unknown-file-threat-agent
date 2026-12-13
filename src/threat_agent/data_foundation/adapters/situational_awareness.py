@@ -96,6 +96,33 @@ class SituationalAwarenessDataAdapter:
     def resolve_entity(self, tenant_id: str, entity_ref: str) -> EntityIdentity | None:
         return self._read("resolve_entity", tenant_id, entity_ref)
 
+    def search_entities(self, query):
+        return self._read("search_entities", query)
+
+    def list_entity_observations(self, entity_ref, *, limit=20, cursor=None):
+        return self._call(
+            "list_entity_observations", getattr(self._activities, "list_entity_observations", None),
+            entity_ref, limit=limit, cursor=cursor,
+        )
+
+    def list_entity_snapshots(self, entity_ref, *, limit=20, cursor=None):
+        return self._call(
+            "list_entity_snapshots", getattr(self._activities, "list_entity_snapshots", None),
+            entity_ref, limit=limit, cursor=cursor,
+        )
+
+    def find_entity_alerts(self, entity_ref, *, limit=20, cursor=None):
+        return self._call(
+            "find_entity_alerts", getattr(self._activities, "find_entity_alerts", None),
+            entity_ref, limit=limit, cursor=cursor,
+        )
+
+    def find_alias_candidates(self, tenant_id: str, entity_ref: str, *, limit: int = 50, cursor=None):
+        return self._call(
+            "find_alias_candidates", getattr(self._activities, "find_alias_candidates", None),
+            tenant_id, entity_ref, limit=limit, cursor=cursor,
+        )
+
     def find_relations(
         self, tenant_id: str, entity_id: str, direction: str = "both"
     ) -> list[ObservedRelation]:
@@ -113,38 +140,20 @@ class SituationalAwarenessDataAdapter:
         return self._read("get_raw_record", tenant_id, activity_ref)
 
     def query_alerts(self, query: AlertQuery) -> QueryPage[UnknownFileAlert]:
-        page = self._call("query_alerts", self._alerts, query)
-        for record in page.records:
-            self._check_scope(query, record)
-        return page
+        return self._call("query_alerts", self._alerts, query)
 
     def query_file_reputation(self, context: DataQueryContext, file_hash: FileHash) -> FileReputation:
         result = self._call("query_file_reputation", self._file_reputation, context, file_hash)
-        self._check_scope(context, result)
         if result.file_hash != file_hash:
             raise DataAccessError("File reputation does not match the requested hash")
         return result
 
     def get_asset_info(self, context: DataQueryContext, host_ref: str) -> AssetInfo | None:
-        if host_ref not in context.scope.host_ids:
-            raise DataAccessError("Asset host is outside the authorized scope")
         result = self._call("get_asset_info", self._asset_info, context, host_ref)
         if result is not None:
-            self._check_scope(context, result)
             if result.host_ref != host_ref:
                 raise DataAccessError("Asset result does not match the requested host")
         return result
 
     def query_source_assessments(self, query: AssessmentQuery) -> QueryPage[SourceAssessment]:
-        page = self._call("query_source_assessments", self._source_assessments, query)
-        for record in page.records:
-            self._check_scope(query, record)
-        return page
-
-    @staticmethod
-    def _check_scope(context: DataQueryContext, record) -> None:
-        if record.tenant_id != context.tenant_id:
-            raise DataAccessError("Source result is outside the authorized tenant")
-        host_ref = getattr(record, "host_ref", None)
-        if host_ref is not None and host_ref not in context.scope.host_ids:
-            raise DataAccessError("Source result is outside the authorized host scope")
+        return self._call("query_source_assessments", self._source_assessments, query)

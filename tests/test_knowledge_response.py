@@ -8,6 +8,7 @@ plan still passes the disposal policy validation untouched.
 
 from __future__ import annotations
 
+import json
 import pytest
 
 from threat_agent.contracts import (
@@ -186,6 +187,38 @@ def test_planner_prompt_carries_full_presentation_rules():
         "knowledge_id@version#chunk_id",
     ):
         assert phrase in source, phrase
+
+
+def test_report_counter_evidence_and_limits_reach_response_model():
+    from threat_agent.case_management.application.contract_builders import build_judgment_result
+    from threat_agent.contracts import InvestigationReport, Scope
+    from threat_agent.judgment.domain.models import InvestigationState
+
+    verdict = _judgment().verdict
+    report = InvestigationReport(
+        tenant_id="tenant-a", case_id="case-a", source_identity="test", report_id="report-1",
+        report_version=1, run_id="run-1", verdict=verdict, executive_summary="可疑行为",
+        counter_evidence=[{"statement_id": "ce-1", "text": "合法运维解释未排除", "supporting_refs": ["ev-1"]}],
+        unresolved_questions=["部署是否获授权未核实"], limitations=["审批范围不完整"],
+        producer="test", model_version="test", prompt_version="test",
+    )
+    state = InvestigationState(case_id="case-a", raw_input={}, entities=[], scope=Scope(host_ids=["host-1"]),
+                               verdict=verdict, investigation_report=report)
+    judgment = build_judgment_result(state, tenant_id="tenant-a")
+
+    class Model:
+        def with_structured_output(self, schema, **kwargs):
+            return self
+        def invoke(self, messages):
+            payload = json.loads(messages[1]["content"])["judgment"]
+            assert payload["counter_evidence"][0]["text"] == "合法运维解释未排除"
+            assert payload["counter_evidence"][0]["supporting_refs"] == ["ev-1"]
+            assert "部署是否获授权未核实" in payload["unresolved_questions"]
+            assert "审批范围不完整" in payload["limitations"]
+            assert "do not claim an alternative has been excluded" in messages[0]["content"]
+            return _conservative_proposal()
+
+    assert StructuredResponsePlanner(Model()).propose(judgment, None, []).actions
 
 
 # -- 规划器结构化输出能力不可用：整案不失败，降级为 insufficient_context ----

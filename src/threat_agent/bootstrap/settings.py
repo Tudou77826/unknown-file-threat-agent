@@ -27,7 +27,6 @@ class ApplicationSettings(FrozenSettings):
     default_case_dir: Path = PROJECT_ROOT / "cases" / "c2_malicious"
     output_dir: Path | None = None
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
-    investigation_lookback_hours: float = Field(default=24.0, gt=0, le=24 * 30)
     # r8 实验开关：记忆契约提示段（归档启用问题解决前可关闭以隔离其影响）
     memory_contract_prompt: bool = True
     # 报告管线：assembled=一次判断调用+代码装配+分级修复（默认）；
@@ -49,6 +48,8 @@ class GraphSettings(FrozenSettings):
 class JudgmentBudgetSettings(FrozenSettings):
     max_iterations: int = Field(default=30, ge=1, le=500)
     max_tool_calls: int = Field(default=60, ge=1, le=1000)
+    # Planner model usage only; None leaves the token budget disabled.
+    max_total_tokens: int | None = Field(default=None, ge=1)
     max_repair_actions: int = Field(default=8, ge=0, le=100)
     max_report_rejudgments: int = Field(default=2, ge=0, le=20)
 
@@ -160,8 +161,7 @@ class IntakeSettings(FrozenSettings):
     max_runs_per_poll: int = 5
     alert_limit: int = 50
     state_path: Path = PROJECT_ROOT / "outputs" / "intake-state.sqlite"
-    # Alert queries require an explicit host scope; alerts of other hosts are
-    # never fetched and therefore never ingested.
+    # Optional source filters; an empty list selects alerts from all hosts.
     host_ids: list[str] = []
 
 
@@ -284,7 +284,6 @@ class AppSettings(FrozenSettings):
                 ),
                 output_dir=path("THREAT_AGENT_OUTPUT_DIR"),
                 log_level=get("THREAT_AGENT_LOG_LEVEL", "INFO"),
-                investigation_lookback_hours=get("INVESTIGATION_LOOKBACK_HOURS", 24.0),
                 memory_contract_prompt=get("MEMORY_CONTRACT_PROMPT", True),
                 report_pipeline=get("REPORT_PIPELINE", "assembled"),
             ),
@@ -301,6 +300,7 @@ class AppSettings(FrozenSettings):
             judgment_budget=JudgmentBudgetSettings(
                 max_iterations=get("JUDGMENT_MAX_ITERATIONS", 30),
                 max_tool_calls=get("JUDGMENT_MAX_TOOL_CALLS", 60),
+                max_total_tokens=get("JUDGMENT_MAX_TOTAL_TOKENS"),
                 max_repair_actions=get("JUDGMENT_MAX_REPAIR_ACTIONS", 8),
                 max_report_rejudgments=get(
                     "JUDGMENT_MAX_REPORT_REJUDGMENTS",
@@ -514,11 +514,11 @@ def format_effective_settings(settings: AppSettings) -> str:
         + "  ".join([
             mark("iterations", settings.judgment_budget.max_iterations, defaults.judgment_budget.max_iterations),
             mark("tool_calls", settings.judgment_budget.max_tool_calls, defaults.judgment_budget.max_tool_calls),
+            mark("planner_total_tokens", settings.judgment_budget.max_total_tokens, defaults.judgment_budget.max_total_tokens),
             mark("rejudgments", settings.judgment_budget.max_report_rejudgments, defaults.judgment_budget.max_report_rejudgments),
         ]),
         "[边界] "
         + "  ".join([
-            mark("lookback", f"{settings.application.investigation_lookback_hours:g}h", f"{defaults.application.investigation_lookback_hours:g}h"),
             mark("tenant", settings.application.default_tenant, defaults.application.default_tenant),
         ]),
         "[知识] "

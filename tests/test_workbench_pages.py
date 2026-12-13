@@ -135,6 +135,42 @@ def test_run_page_renders_inline_approval_when_parked():
     assert "下方流程中可直接决策" in response.text
 
 
+def test_run_page_without_approval_service_does_not_offer_decision():
+    client = _client(demo_run_service=_RunService("awaiting_approval"))
+    response = client.get("/workbench/runs/run-1")
+    assert response.status_code == 200
+    assert "当前页面未配置审批功能" in response.text
+    assert "下方流程中可直接决策" not in response.text
+    assert "approval-card inline" not in response.text
+
+
+def test_case_preview_navigation_uses_isolated_alerts_and_runs():
+    client = _client(demo_run_service=_RunService(), event_service=object(), case_preview=True)
+    events = client.get("/workbench/events")
+    runs = client.get("/workbench")
+    assert events.status_code == runs.status_code == 200
+    assert "/api/data/graph-alerts" in events.text
+    assert "查看场景并开始调查" in events.text
+    assert "/api/runs" in runs.text
+    assert "/api/investigations" not in runs.text
+
+
+def test_run_listing_reports_available_before_approval_completes():
+    from types import SimpleNamespace
+
+    class RunsWithReport(_RunService):
+        def list_runs(self):
+            return [SimpleNamespace(run=_run(), dataset_id="", profile_id="",
+                                    model_dump=lambda **_: {"run": {"run_id": "run-1"}})]
+
+        def get_investigation(self, run_id):
+            return SimpleNamespace(events=[], investigation_report=object())
+
+    response = _client(demo_run_service=RunsWithReport(), case_preview=True).get("/api/runs")
+    assert response.status_code == 200
+    assert response.json()["runs"][0]["report_available"] is True
+
+
 def test_run_page_without_pending_approval_still_renders():
     client = _client(
         demo_run_service=_RunService("completed"),
@@ -143,6 +179,34 @@ def test_run_page_without_pending_approval_still_renders():
     response = client.get("/workbench/runs/run-1")
     assert response.status_code == 200
     assert "approval-card inline" not in response.text
+
+
+def test_run_page_identifies_investigation_events_as_incomplete_preview():
+    client = _client(demo_run_service=_RunService("completed"))
+    body = client.get("/workbench/runs/run-1").text
+    assert "当前为调查事件预览，无法还原完整对话" in body
+    assert "模型输入可能只保留预览或被截断" in body
+    assert "部分模型调用未保存输出正文" in body
+    assert body.index("调查进展") < body.index("当前为调查事件预览")
+
+
+def test_run_page_exposes_resizable_panels_and_separate_content_tabs():
+    client = _client(demo_run_service=_RunService("completed"))
+    body = client.get("/workbench/runs/run-1").text
+    assert all(f'data-run-tab="{tab}"' in body for tab in ("progress", "result", "conversation", "runtime"))
+    assert 'id="ev-drawer"' in body
+    assert 'id="sidebar-toggle"' in body
+    assert 'aria-label="收起导航栏"' in body
+
+
+def test_embedded_conversation_retains_partial_record_notice():
+    client = _client(demo_run_service=_RunService("completed"))
+    fragment = client.get("/workbench/runs/run-1/conversation?embedded=true")
+    assert fragment.status_code == 200
+    assert "部分记录" in fragment.text
+    assert '<nav class="sidebar">' not in fragment.text
+    page = client.get("/workbench/runs/run-1/conversation")
+    assert '<nav class="sidebar">' in page.text
 
 
 # --------------------------------------------------------------- debug controls
@@ -286,3 +350,25 @@ def test_knowledge_card_shows_failure_status_and_limitations():
     assert "pill warn" in card and "降级" in card
     assert "知识源访问超时" in card
     assert "know-item" not in card
+
+
+def test_knowledge_card_deduplicates_trailing_id_and_middleware_stack_renders_details():
+    card = pages.knowledge_card_html(_knowledge_entry({
+        "entry": "lookup_attack_technique",
+        "status": "available",
+        "items": [
+            {"knowledge_id": "T1568", "title": "动态解析 (Dynamic Resolution) (Dynamic Resolution, T1568)"},
+        ],
+    }))
+    assert "T1568" in card
+    assert "动态解析 (Dynamic Resolution)" in card
+    assert "(Dynamic Resolution, T1568)" not in card
+
+    mw = pages.middleware_stack_html(
+        ["BudgetMiddleware", "BoundaryMiddleware"],
+        {"BoundaryMiddleware": 2},
+    )
+    assert "预算护栏" in mw and "边界校验" in mw
+    assert "正常" in mw and "触发 2 次" in mw
+    assert pages.STAGE_ZH["run_judgment"] == "执行调查研判"
+    assert pages.STAGE_ZH["__start__"] == "流程起点"

@@ -7,9 +7,11 @@ through the CheckpointPort, recording each debug action in the audit trail.
 
 from __future__ import annotations
 
+import threading
 from typing import Any
 
 from ...contracts import CheckpointRef, DebugStateSummary, RunExecutionRequest
+from ...contracts.run_operations import RunOperationBusy
 from ..adapters.runtime_store import SQLiteInvestigationRuntimeStore
 from ..ports.checkpointing import CheckpointPort
 from ..ports.execution import EventSink
@@ -25,11 +27,17 @@ class DebugService:
         checkpoints: CheckpointPort,
         runtime_store: SQLiteInvestigationRuntimeStore,
         emit: EventSink | None = None,
+        is_run_active=None,
+        run_service=None,
     ):
         self.tenant_id = tenant_id
         self.checkpoints = checkpoints
         self.runtime_store = runtime_store
         self.emit = emit or (lambda *_args, **_kwargs: None)
+        self.is_run_active = is_run_active or (lambda _run_id: False)
+        self.run_service = run_service
+        self._local_lock = threading.Lock()
+        self._local_active: dict[str, object] = {}
 
     def _request(self, run_id: str) -> RunExecutionRequest:
         run = self.runtime_store.get_run(self.tenant_id, run_id)
@@ -64,17 +72,79 @@ class DebugService:
         run row of record stay untouched; the replay only appends events
         (marked debug) and one audit record."""
 
+        token = self._reserve(run_id)
+        return self._execute_reserved(run_id, checkpoint_id, token, value, operator)
+
+    def start_resume(self, run_id: str, checkpoint_id: str, *, value=None) -> None:
+        """Reserve synchronously so duplicate HTTP requests receive a conflict."""
+        token = self._reserve(run_id)
+
+        def worker() -> None:
+            try:
+                self._execute_reserved(run_id, checkpoint_id, token, value, _DEBUG_OPERATOR)
+            except Exception:
+                # Failures release the lease; a client can inspect existing
+                # run state and retry. Avoid leaking arbitrary exception text.
+                pass
+
+        try:
+            threading.Thread(target=worker, name=f"debug-resume-{run_id}", daemon=True).start()
+        except BaseException:
+            self._release(run_id, token)
+            raise
+
+    def _reserve(self, run_id: str) -> object:
+        if self.run_service is not None:
+            return self.run_service.reserve_run_operation(run_id)
+        with self._local_lock:
+            if self.is_run_active(run_id) or run_id in self._local_active:
+                raise RunOperationBusy("运行线程仍在执行或停止中，暂不能恢复检查点")
+            token = object()
+            self._local_active[run_id] = token
+            return token
+
+    def _release(self, run_id: str, token: object) -> None:
+        if self.run_service is not None:
+            self.run_service.release_run_operation(run_id, token)
+            return
+        with self._local_lock:
+            if self._local_active.get(run_id) is token:
+                del self._local_active[run_id]
+
+    def _execute_reserved(self, run_id, checkpoint_id, token, value, operator):
+        try:
+            if self.run_service is not None:
+                return self.run_service.execute_run_operation(
+                    run_id, token,
+                    lambda: self._resume_impl(run_id, checkpoint_id, token, value, operator),
+                )
+            return self._resume_impl(run_id, checkpoint_id, token, value, operator)
+        except Exception as error:
+            details = {"node": "debug", "debug_replay": True, "error_type": type(error).__name__}
+            if self.run_service is not None:
+                self.run_service.emit_debug(run_id, token, "error", "调试恢复失败", details)
+            else:
+                self.emit(run_id, "error", "调试恢复失败", details)
+            raise
+        finally:
+            self._release(run_id, token)
+
+    def _resume_impl(self, run_id, checkpoint_id, token, value, operator):
         request = self._request(run_id)
-        self.emit(
-            run_id,
+        def emit_debug(kind, message, details):
+            if self.run_service is not None:
+                self.run_service.emit_debug(run_id, token, kind, message, details)
+            else:
+                self.emit(run_id, kind, message, details)
+
+        emit_debug(
             "graph",
             f"调试恢复：从 checkpoint {checkpoint_id[:12]}… 重放",
             {"node": "debug", "debug_replay": True, "checkpoint_id": checkpoint_id},
         )
 
         def emit(kind: str, message: str, details: dict[str, Any] | None = None) -> None:
-            self.emit(
-                run_id,
+            emit_debug(
                 kind,
                 message,
                 {"debug_replay": True, "checkpoint_id": checkpoint_id, **(details or {})},

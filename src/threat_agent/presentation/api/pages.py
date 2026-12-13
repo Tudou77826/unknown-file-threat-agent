@@ -10,6 +10,11 @@ from __future__ import annotations
 
 import html as _html
 import json as _json
+import re as _re
+
+from . import eval_comparison, report_scene, skill_reader
+from .workbench_layout import (RUN_LAYOUT_CSS, RUN_LAYOUT_JS, SHARED_LAYOUT_CSS,
+                               SIDEBAR_EARLY_JS, SIDEBAR_JS)
 
 VERDICT_ZH = {
     "confirmed_malicious": "确认恶意",
@@ -69,8 +74,8 @@ PROFILE_ZH = {
 }
 
 DATASET_ZH = {
-    "c2-malicious-reference": "C2 恶意样本（演练）",
-    "c2-benign-reference": "C2 良性对照（演练）",
+    "c2-malicious-reference": "C2 恶意样本",
+    "c2-benign-reference": "C2 良性对照",
 }
 
 STAGE_ZH = {
@@ -79,6 +84,24 @@ STAGE_ZH = {
     "response_advisory": "处置建议", "publishing": "发布", "published": "已发布",
     "advised": "已处置", "intake": "接入", "plan": "规划", "execute": "执行",
     "gate": "证据门", "compose": "报告", "advise": "处置", "done": "完成",
+    "completed": "已完成", "failed": "失败",
+    "__start__": "流程起点",
+    "run_judgment": "执行调查研判",
+    "route_after_judgment": "研判后路由",
+    "publish_judgment": "发布研判报告",
+    "run_response_advisory": "生成处置建议",
+    "route_after_response": "处置后路由",
+    "approve_response": "人工审批处置",
+    "finalize": "收尾归档",
+}
+
+MIDDLEWARE_ZH = {
+    "BudgetMiddleware": ("预算护栏", "限制轮次、工具调用与 Token 上限"),
+    "SummarizationMiddleware": ("上下文压缩", "超长历史自动摘要归档"),
+    "ReducerMiddleware": ("结果裁减", "裁减超大工具返回防溢出"),
+    "BoundaryMiddleware": ("边界校验", "校验主机、时间窗与工具权限"),
+    "SafetyNetMiddleware": ("安全兜底", "异常捕获与防死循环保护"),
+    "ToolHygieneMiddleware": ("参数清洗", "规范化与清洗工具入参"),
 }
 
 TOOL_ZH = {
@@ -90,12 +113,14 @@ TOOL_ZH = {
     "query_package_activities": "软件包来源",
     "query_asset_activities": "资产基线",
     "query_extension_activities": "扩展记录",
+    "search_entities": "实体查询",
     "explore_entity": "实体关联探索",
     "get_raw_records": "原始记录",
     "calculate_activity_metrics": "活动统计",
     "lookup_attack_technique": "查询攻击技术库",
     "consult_judgment_experience": "查询研判经验",
     "interpret_telemetry_field": "解析遥测字段",
+    "load_skill": "加载调查技能",
 }
 
 KIND_ZH = {
@@ -104,7 +129,7 @@ KIND_ZH = {
     "model_input": "模型输入", "model_output": "模型输出",
     "validation": "发布校验", "repair": "重新研判", "report": "报告",
     "verdict": "结论", "response": "处置建议", "approval": "审批",
-    "knowledge": "知识检索", "result": "结果", "complete": "完成",
+    "knowledge": "知识检索", "skill": "调查技能", "result": "结果", "complete": "完成",
     "round": "调查轮次", "gate": "预算与门槛", "error": "错误",
 }
 
@@ -207,6 +232,40 @@ _KNOWLEDGE_STATUS_PILL = {
 }
 
 
+def _clean_knowledge_title(kid: str, title: str) -> str:
+    """Strip trailing parentheticals that duplicate the leading knowledge_id."""
+    text = title.strip()
+    if not kid or not text:
+        return text
+    escaped_id = _re.escape(kid)
+    # Remove trailing "(..., T1568)" or "（..., T1568）" or "（T1095）" since kid is already shown as a badge.
+    cleaned = _re.sub(r"\s*[（(][^（()）]*?" + escaped_id + r"\s*[）)]\s*$", "", text).strip()
+    return cleaned or text
+
+
+def middleware_stack_html(middlewares: list[str], triggers: dict[str, int] | None = None) -> str:
+    """Render middleware pipeline with Chinese labels, roles, and trigger counts."""
+    if not middlewares:
+        return "<p class='muted'>本次运行未记录中间件栈信息</p>"
+    counts = triggers or {}
+    nodes: list[str] = []
+    for mw in middlewares:
+        zh, desc = MIDDLEWARE_ZH.get(mw, (mw, "运行时中间件"))
+        hit = int(counts.get(mw) or 0)
+        badge = (
+            f"<span class='mw-hit warn'>触发 {hit} 次</span>"
+            if hit > 0 else "<span class='mw-hit ok'>正常</span>"
+        )
+        nodes.append(
+            "<div class='mw-node' title='" + _html.escape(f"{mw}：{desc}", quote=True) + "'>"
+            "<div class='mw-top'><b>" + _html.escape(zh) + "</b>" + badge + "</div>"
+            "<div class='mw-desc'>" + _html.escape(desc) + "</div>"
+            "<div class='mw-raw'>" + _html.escape(mw) + "</div>"
+            "</div>"
+        )
+    return "<div class='mw-flow'>" + "<span class='mw-arrow' aria-hidden='true'>→</span>".join(nodes) + "</div>"
+
+
 def knowledge_card_html(item) -> str:
     """知识面板卡片：哪个入口、状态、命中了哪些条目。
 
@@ -237,10 +296,13 @@ def knowledge_card_html(item) -> str:
     ]
     if hit_items:
         for hit in hit_items[:6]:
+            kid = str(hit.get("knowledge_id") or "")
+            raw_title = str(hit.get("title") or "")
+            clean_title = _clean_knowledge_title(kid, raw_title)
             parts.append(
-                "<div class='know-item'><span class='mono'>"
-                + _html.escape(str(hit.get("knowledge_id") or "")) + "</span> "
-                + _html.escape(str(hit.get("title") or "")) + "</div>"
+                "<div class='know-item'><span class='know-id mono'>"
+                + _html.escape(kid) + "</span><span class='know-title'>"
+                + _html.escape(clean_title) + "</span></div>"
             )
         if len(hit_items) > 6:
             parts.append(f"<div class='know-item muted'>… 共 {len(hit_items)} 条</div>")
@@ -469,6 +531,7 @@ details.entry summary{cursor:pointer;display:flex;gap:8px;align-items:baseline}
 .tag{font:700 10px/1.6 Consolas,monospace;color:#0f766e;background:#ccfbf1;border-radius:var(--r-xs);padding:1px 7px;white-space:nowrap}
 .tag.tool{background:var(--ok-soft);color:var(--ok)}.tag.tool_error{background:var(--bad-soft);color:var(--bad)}
 .tag.validation{background:var(--warn-soft);color:var(--warn)}.tag.knowledge{background:#ecfdf5;color:var(--ok)}
+.tag.skill{background:var(--violet-soft);color:var(--violet)}
 .tag.debug{background:var(--violet-soft);color:var(--violet)}
 details.entry pre{white-space:pre-wrap;overflow-wrap:anywhere;font:11px/1.55 Consolas,monospace;color:#374151;max-height:240px;overflow:auto;margin:6px 0 2px}
 .refs{color:var(--muted);font-size:11px;margin-top:3px}
@@ -559,6 +622,41 @@ details.entry pre{white-space:pre-wrap;overflow-wrap:anywhere;font:11px/1.55 Con
 .ev-card .ev-refs{margin-top:6px;display:flex;gap:6px;flex-wrap:wrap}
 .ev-card .ev-refs a{font:11px/1.6 "JetBrains Mono",Consolas,monospace;border:1px solid #cffafe;
   background:var(--info-soft);color:var(--info);border-radius:5px;padding:0 6px}
+.chain-legend{display:flex;gap:12px;align-items:center;flex-wrap:wrap;font-size:12px;color:var(--muted);margin:0 0 8px}
+.chain-legend span{display:inline-flex;align-items:center;gap:5px}
+.chain-legend i{width:9px;height:9px;border-radius:3px;display:inline-block}
+.chain-flow{display:flex;flex-wrap:nowrap;align-items:stretch;gap:8px;overflow-x:auto;padding:4px 2px 12px;
+  scrollbar-width:thin;scrollbar-color:#cbd5e1 transparent}
+.chain-node{flex:0 0 228px;border-radius:12px;padding:12px 14px;background:#fff;
+  border:1px solid #e2e8f0;border-top:3px solid #e11d48;
+  box-shadow:0 1px 3px rgba(15,23,42,.05),0 6px 16px rgba(15,23,42,.04);
+  display:flex;flex-direction:column;gap:8px;transition:transform .15s,box-shadow .15s}
+.chain-node:hover{transform:translateY(-2px);box-shadow:0 6px 18px rgba(15,23,42,.09)}
+.chain-node.observed{border-top-color:#e11d48}
+.chain-node.observed.neutral{border-top-color:#0d9488}
+.chain-node.benign_explained{border-top-color:#16a34a}
+.chain-node.inferred{border:1px dashed #f59e0b;border-top:3px solid #f59e0b;background:#fffdf7}
+.chain-node.missing{border:1px dashed #cbd5e1;border-top:3px dashed #94a3b8;background:#f8fafc;box-shadow:none}
+.chain-head{display:flex;align-items:center;gap:7px;padding-bottom:7px;border-bottom:1px solid #f1f5f9}
+.chain-node.missing .chain-head{border-bottom-color:#e2e8f0}
+.chain-num{width:20px;height:20px;border-radius:6px;font-size:10.5px;font-weight:800;display:grid;place-items:center;flex-shrink:0}
+.chain-node.observed .chain-num{background:#ffe4e6;color:#be123c}
+.chain-node.observed.neutral .chain-num{background:#ccfbf1;color:#0f766e}
+.chain-node.benign_explained .chain-num{background:#dcfce7;color:#15803d}
+.chain-node.inferred .chain-num{background:#fef3c7;color:#b45309}
+.chain-node.missing .chain-num{background:#e2e8f0;color:#64748b}
+.chain-stage{font-size:13px;font-weight:700;color:var(--ink)}
+.chain-node.missing .chain-stage{color:#64748b}
+.chain-status{font-size:10.5px;font-weight:700;margin-left:auto;padding:1px 7px;border-radius:999px;white-space:nowrap}
+.chain-node.observed .chain-status{background:#fff1f2;color:#be123c}
+.chain-node.observed.neutral .chain-status{background:#f0fdfa;color:#0f766e}
+.chain-node.benign_explained .chain-status{background:#f0fdf4;color:#15803d}
+.chain-node.inferred .chain-status{background:#fffbeb;color:#b45309}
+.chain-node.missing .chain-status{background:#f1f5f9;color:#64748b}
+.chain-text{font-size:12px;line-height:1.65;color:#334155;margin:0;word-break:break-word}
+.chain-node.missing .chain-text{color:#64748b}
+.chain-arrow{display:flex;align-items:center;justify-content:center;align-self:center;width:22px;height:22px;
+  border-radius:50%;background:#f1f5f9;color:#64748b;font-size:12px;font-weight:700;flex-shrink:0}
 .plan-section{margin-top:20px;padding-top:4px;border-top:1px solid var(--line)}
 .plan-list{display:flex;flex-direction:column;gap:9px}
 .plan-card{border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:var(--r-sm);
@@ -692,10 +790,86 @@ function pager(total,page,per,render){
   prev.onclick=()=>render(p-1);next.onclick=()=>render(p+1);
   return bar;
 }
+document.addEventListener('click',e=>{
+  const root=e.target.closest&&e.target.closest('.conv-root');
+  if(!root)return;
+  /* Any manual expand stops the running-run auto refresh from discarding it. */
+  if(e.target.closest('summary,[data-conv-reveal]'))root.dataset.touched='1';
+  const railDot=e.target.closest('[data-cx-target]');
+  if(railDot){
+    const target=document.getElementById(railDot.dataset.cxTarget);
+    if(target){
+      root.querySelectorAll('.cx-rail-dot').forEach(d=>d.classList.toggle('is-active',d===railDot));
+      target.scrollIntoView({behavior:'smooth',block:'start'});
+    }
+    return;
+  }
+  const reveal=e.target.closest('[data-conv-reveal]');
+  if(reveal){
+    const block=reveal.closest('.cx-block');
+    const shown=block.classList.toggle('show-dup');
+    reveal.querySelector('.cx-reveal-act').textContent=shown?'收起':'显示';
+    return;
+  }
+  const copyBtn=e.target.closest('[data-conv-copy]');
+  if(copyBtn){
+    const card=copyBtn.closest('.cx-code');
+    const pre=card&&card.querySelector('pre');
+    if(pre)copyText(pre.textContent||'',e);
+    copyBtn.textContent='已复制';setTimeout(()=>{copyBtn.textContent='复制'},1200);
+  }
+});
+function syncConvRail(){
+  document.querySelectorAll('.conv-root').forEach(root=>{
+    if(root.offsetParent===null)return;
+    const dots=[...root.querySelectorAll('.cx-rail-dot[data-cx-target]')];
+    if(!dots.length)return;
+    const blocks=dots.map(d=>document.getElementById(d.dataset.cxTarget)).filter(Boolean);
+    if(!blocks.length)return;
+    const atBottom=window.innerHeight+window.scrollY>=document.documentElement.scrollHeight-24;
+    let activeId=blocks[0].id;
+    if(atBottom){activeId=blocks[blocks.length-1].id;}
+    else{
+      for(const b of blocks){if(b.getBoundingClientRect().top<=160)activeId=b.id;}
+    }
+    const rail=root.querySelector('.cx-rail');
+    dots.forEach(d=>{
+      const on=d.dataset.cxTarget===activeId;
+      d.classList.toggle('is-active',on);
+      if(on&&rail&&rail.scrollHeight>rail.clientHeight){
+        const rRect=rail.getBoundingClientRect(),dRect=d.getBoundingClientRect();
+        if(dRect.top<rRect.top+8||dRect.bottom>rRect.bottom-8)d.scrollIntoView({block:'nearest'});
+      }
+    });
+  });
+}
+(function(){
+  let ticking=false;
+  function onScroll(){if(!ticking){ticking=true;requestAnimationFrame(()=>{ticking=false;syncConvRail()});}}
+  window.addEventListener('scroll',onScroll,{passive:true});
+  window.addEventListener('resize',onScroll,{passive:true});
+  document.addEventListener('DOMContentLoaded',syncConvRail);
+  let tip=null;
+  document.addEventListener('mouseover',e=>{
+    const dot=e.target.closest&&e.target.closest('.cx-rail-dot[data-cx-tip]');
+    if(!dot)return;
+    if(!tip){tip=document.createElement('div');tip.className='cx-rail-tip';document.body.appendChild(tip);}
+    const r=dot.getBoundingClientRect();
+    tip.textContent=dot.dataset.cxTip;
+    tip.style.left=(r.right+10)+'px';
+    tip.style.top=(r.top+r.height/2)+'px';
+    tip.classList.add('on');
+  });
+  document.addEventListener('mouseout',e=>{
+    const dot=e.target.closest&&e.target.closest('.cx-rail-dot[data-cx-tip]');
+    if(dot&&tip)tip.classList.remove('on');
+  });
+})();
 """
 
 
-def shell(title: str, active: str, content: str, sub: str = "", approvals_count: int | None = None) -> str:
+def shell(title: str, active: str, content: str, sub: str = "", approvals_count: int | None = None,
+          content_class: str = "") -> str:
     icons = {
         "events": '<path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/>',
         "data": '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/>',
@@ -717,22 +891,19 @@ def shell(title: str, active: str, content: str, sub: str = "", approvals_count:
     def nav_item(href, ico, label, key, count=None, soon=False):
         cls = "active" if key == active else ("soon" if soon else "")
         badge = f'<span class="count">{count}</span>' if count else ""
-        return f'<a href="{href}" class="{cls}"><span class="ico">{svg(key)}</span>{label}{badge}</a>'
+        return (f'<a href="{href}" class="{cls}" title="{_html.escape(label, quote=True)}" '
+                f'aria-label="{_html.escape(label, quote=True)}"><span class="ico">{svg(key)}</span>'
+                f'<span class="nav-label">{label}</span>{badge}</a>')
 
-    approval_badge = approvals_count if (approvals_count and approvals_count > 0) else None
     nav = "".join([
         '<div class="sep">输入</div>',
-        nav_item("/workbench/events", "⚡", "安全事件", "events"),
-        nav_item("/workbench/data", "⛁", "数据浏览", "data"),
+        nav_item("/workbench/events", "⚡", "场景数据集", "events"),
         '<div class="sep">调查</div>',
         nav_item("/workbench", "▦", "调查中心", "workbench"),
-        nav_item("/workbench/cases", "🛡", "案件档案", "cases"),
-        nav_item("/workbench/approvals", "⚖", "审批台", "approvals", count=approval_badge),
         '<div class="sep">运营</div>',
-        nav_item("/workbench/audit", "☰", "审计日志", "audit"),
         nav_item("/workbench/knowledge", "◈", "知识库", "kb"),
-        nav_item("#", "⚗", "评测基线", "eval", soon=True),
-        nav_item("#", "✎", "调查技能", "skills", soon=True),
+        nav_item("/workbench/eval", "⚗", "评测基线", "eval"),
+        nav_item("/workbench/skills", "✎", "调查技能", "skills"),
         '<div class="sep">其他</div>',
         nav_item("/workbench/settings", "⚙", "设置", "settings"),
     ])
@@ -751,118 +922,215 @@ def shell(title: str, active: str, content: str, sub: str = "", approvals_count:
     # Shared JS must load BEFORE page scripts: page templates call
     # safeFetch/$/toast immediately, so late-registered consts would be in
     # their temporal dead zone and every page would silently fail to render.
-    bell = ""
-    if approvals_count:
-        bell = ('<a class="bell" href="/workbench/approvals" title="待审批">'
-                '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" '
-                'stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 006 8c0 7-3 9-3 9h18s-3-2-3-9"/>'
-                '<path d="M13.73 21a2 2 0 01-3.46 0"/></svg>'
-                f'<span class="dot">{approvals_count}</span></a>')
-    else:
-        bell = ('<a class="bell" href="/workbench/approvals" title="通知">'
-                '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" '
-                'stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 006 8c0 7-3 9-3 9h18s-3-2-3-9"/>'
-                '<path d="M13.73 21a2 2 0 01-3.46 0"/></svg></a>')
     return (
         '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
-        f"<title>{title}</title><style>{CSS}</style></head><body>"
+        f"<title>{title}</title><style>{CSS}{SHARED_LAYOUT_CSS}</style></head><body>"
         '<div id="toasts"></div>'
+        + "<script>" + SIDEBAR_EARLY_JS + "</script>"
         + "<script>" + base + "</script>"
         + "<script>document.addEventListener('click',e=>{const m=document.getElementById('modal');"
         "if(m&&m.classList.contains('on')&&e.target===m)m.classList.remove('on')});</script>"
         + '<nav class="sidebar">'
         '<div class="brand"><div class="logo-chip"><svg viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></div>'
         '<div class="name"><b>SecAgent 工作台</b><span>UNKNOWN FILE THREAT</span></div></div>'
+        '<button type="button" id="sidebar-toggle" class="sidebar-toggle" aria-label="收起导航栏" aria-expanded="true" title="收起导航栏"><span aria-hidden="true">‹</span></button>'
         f'<div class="nav">{nav}</div><div class="foot">AI 安全研判引擎 · 本机运行</div></nav>'
         '<div class="main"><div class="topbar"><h1>' + title + "</h1>"
         + (f'<div class="sub">{sub}</div>' if sub else "")
-        + '<div class="top-actions">' + bell
-        + '<div class="user-chip"><div class="avatar">A</div>值班分析师</div></div></div>'
-        + '<div class="content">' + content
-        + "</div></div></body></html>"
+        + '</div>'
+        + '<div class="content' + (f' {_html.escape(content_class, quote=True)}' if content_class else '') + '">' + content
+        + "</div></div><script>" + SIDEBAR_JS + "</script></body></html>"
     )
+
+
+def render_case_preview_events() -> str:
+    body = r"""
+<div id="case-event-error"></div>
+<div id="case-event-list"><div class="skel"></div></div>
+<script>
+async function loadCaseEvents(){
+  const {ok,data,error}=await safeFetch('/api/data/graph-alerts');
+  if(!ok){showError('case-event-error',error,loadCaseEvents);return}
+  const alerts=data.alerts||[];
+  $('case-event-list').innerHTML=alerts.map(a=>
+    '<div class="card"><h2>未知文件 <span class="pill warn">未知分类</span></h2>'+
+    '<table class="field-table"><tbody>'+
+    '<tr><td>主机</td><td>'+esc(a.host_ref||'—')+'</td></tr>'+
+    '<tr><td>文件</td><td class="mono">'+esc(a.file_path||'—')+'</td></tr>'+
+    '<tr><td>文件摘要</td><td class="mono">'+esc(a.file_hash?.digest||'—')+'</td></tr>'+
+    '<tr><td>发现时间</td><td>'+esc(a.detected_at||'—')+'</td></tr></tbody></table>'+
+    '<p><a class="btn primary small" href="/workbench/data">查看场景并开始调查</a></p></div>'
+  ).join('')||'<div class="card"><p class="muted">当前案例没有未知文件事件。</p></div>';
+}
+loadCaseEvents();
+</script>"""
+    return shell("安全事件", "events", body.strip(), sub="未知文件 · 案例演示")
+
+
+def render_case_preview_unavailable(title: str, active: str) -> str:
+    body = (
+        '<div class="card"><h2>' + _html.escape(title) + '</h2>'
+        '<p class="muted">当前案例演示尚未接入此功能。</p>'
+        '<a class="btn primary small" href="/workbench/data">返回数据图谱</a> '
+        '<a class="btn ghost small" href="/workbench">查看调查记录</a></div>'
+    )
+    return shell(title, active, body, sub="案例演示")
+
+
+def render_case_preview_runs() -> str:
+    body = r"""
+<div class="card"><h2>案例调查</h2><p class="muted">从未知文件进入场景，查看数据并发起调查。</p>
+  <a class="btn primary small" href="/workbench/events">查看安全事件</a>
+  <a class="btn ghost small" href="/workbench/data">查看数据图谱</a></div>
+<div id="case-runs-error"></div>
+<div class="card"><h2>调查记录</h2><table><thead><tr><th>调查</th><th>状态</th><th>开始时间</th><th>报告</th></tr></thead>
+  <tbody id="case-runs"><tr><td colspan="4"><div class="skel"></div></td></tr></tbody></table></div>
+<script>
+async function loadCaseRuns(){
+  const {ok,data,error}=await safeFetch('/api/runs');
+  if(!ok){showError('case-runs-error',error,loadCaseRuns);return}
+  $('case-runs').innerHTML=(data.runs||[]).map(item=>{
+    const run=item.run,href='/workbench/runs/'+encodeURIComponent(run.run_id);
+    return '<tr><td><a class="mono" href="'+href+'">'+esc(run.run_id)+'</a></td>'+
+      '<td>'+pill(run.status)+'</td><td>'+esc(run.started_at||'—')+'</td>'+
+      '<td>'+(item.report_available?'<a href="'+href+'">查看报告</a>':'—')+'</td></tr>';
+  }).join('')||'<tr><td colspan="4">当前案例还没有调查记录。</td></tr>';
+}
+loadCaseRuns();
+</script>"""
+    return shell("调查中心", "workbench", body.strip(), sub="案例演示 · 调查记录")
 
 
 def render_workbench(pending_count: int | None) -> str:
     body = r"""
-<div class="hero">
-  <div><h2 id="greet">SecAgent 安全研判引擎</h2>
-  <p>从种子事件或告警发起调查 · AI 逐轮研判 · 关键决策交给你审批</p></div>
-  <div class="chips">
-    <a class="chip" href="/workbench/events">⚡ 查看种子事件</a>
-    <a class="chip" href="/workbench/approvals">⚖ 审批台</a>
-    <a class="chip" href="/workbench/knowledge">◈ 知识库</a>
+<style>
+.wb-bar{padding:10px 14px;margin-bottom:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.wb-pills{display:flex;gap:6px;flex-wrap:wrap}
+.wb-pills button{border:1px solid var(--line);background:#fff;border-radius:999px;padding:4px 11px;
+  font-size:12px;cursor:pointer;color:var(--muted);font-weight:600}
+.wb-pills button.on{background:var(--accent-soft);border-color:#5eead4;color:var(--accent)}
+.wb-right{margin-left:auto;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.wb-metrics{font:11.5px/1.5 "JetBrains Mono",Consolas,monospace;white-space:nowrap;color:var(--ink)}
+.wb-metrics small{color:var(--muted);font-size:11px}
+</style>
+<div id="errbox"></div>
+<div class="card wb-bar">
+  <div class="wb-pills" id="status-pills"></div>
+  <div class="wb-right">
+    <input id="q" placeholder="搜索任务 ID / 数据集 / 结论" style="width:210px;padding:4px 10px;font-size:12.5px" oninput="page=1;renderTable()">
+    <button class="btn small" id="cmp-btn" onclick="goCompare()" disabled>对比选中 (0/2)</button>
+    <button class="btn ghost small" id="pause" onclick="togglePause()">暂停刷新</button>
+    <span class="muted" id="refresh-hint" style="font-size:11px"></span>
   </div>
 </div>
-<div id="errbox"></div>
-<div class="kpis" id="kpis"></div>
-<div class="card"><h2>调查任务
-  <span class="hint" id="refresh-hint"></span>
-  <span style="margin-left:auto;display:flex;gap:8px;align-items:center">
-    <input id="q" placeholder="搜索 run / 来源 / 状态" style="width:220px;padding:4px 10px" oninput="page=1;renderTable()">
-    <button class="btn ghost small" id="pause" onclick="togglePause()">暂停刷新</button>
-  </span></h2>
-  <table><thead><tr><th>调查任务</th><th>来源 / 证据范围</th><th>状态</th><th>阶段</th><th>Token</th><th>报告</th><th style="width:150px">操作</th></tr></thead>
-  <tbody id="runs"><tr><td colspan="7"><div class="skel"></div><div class="skel"></div><div class="skel"></div></td></tr></tbody></table>
+<div class="card" style="padding:12px 16px">
+  <table>
+    <thead>
+      <tr>
+        <th style="width:185px">调查任务</th>
+        <th>场景数据集</th>
+        <th style="width:96px">状态</th>
+        <th style="width:165px">研判结论</th>
+        <th style="width:210px">轮次 · 耗时 · Token</th>
+        <th style="width:115px">操作</th>
+      </tr>
+    </thead>
+    <tbody id="runs"><tr><td colspan="6"><div class="skel"></div><div class="skel"></div><div class="skel"></div></td></tr></tbody>
+  </table>
   <div id="pager"></div>
-  <div id="cmpbar" style="display:flex;gap:8px;align-items:center;margin-top:8px;font-size:12px"></div>
 </div>
-<div class="card"><h2>待办</h2><p id="approval-line" class="muted">加载中…</p></div>
 <script>
-let runs=[],page=1,per=8,paused=false,picked=[];
+let runs=[],page=1,per=12,paused=false,picked=[],statusFilter='';
 function togglePick(id,el){
   if(el.checked){if(!picked.includes(id))picked.push(id);picked=picked.slice(-2);}
   else picked=picked.filter(x=>x!==id);
   renderTable();
 }
 function goCompare(){
-  if(picked.length!==2){toast('请勾选两次调查','bad');return}
+  if(picked.length!==2){toast('请先勾选两次调查','bad');return}
   location.href='/workbench/compare?a='+encodeURIComponent(picked[0])+'&b='+encodeURIComponent(picked[1]);
 }
+function fmtSec(s){
+  if(s==null)return '—';
+  return s>=60?(s/60).toFixed(1)+'m':s.toFixed(1)+'s';
+}
+function fmtTokCompact(u){
+  if(!u||!Object.keys(u).length)return '—';
+  const i=u.input_tokens??u.prompt_tokens??0,o=u.output_tokens??u.completion_tokens??0;
+  const k=n=>n>=1000?(n/1000).toFixed(1)+'k':String(n);
+  return k(i)+'/'+k(o);
+}
+function renderPills(){
+  const c=k=>runs.filter(x=>x.run.status===k).length;
+  const defs=[
+    ['','全部',runs.length],
+    ['completed','已完成',c('completed')],
+    ['running','调查中',c('running')+c('queued')],
+    ['awaiting_approval','待审批',c('awaiting_approval')],
+    ['failed','失败',c('failed')],
+  ];
+  $('status-pills').innerHTML=defs.map(([k,lbl,n])=>
+    '<button type="button" class="'+(statusFilter===k?'on':'')+'" onclick="setStatus(\''+k+'\')">'
+    +lbl+' '+n+'</button>'
+  ).join('');
+}
+function setStatus(k){statusFilter=k;page=1;renderPills();renderTable();}
 function renderTable(){
   const q=($('q').value||'').toLowerCase();
-  const rows=runs.filter(it=>!q||JSON.stringify(it).toLowerCase().includes(q));
+  const rows=runs.filter(it=>{
+    const st=it.run.status;
+    if(statusFilter==='running'&&!['running','queued'].includes(st))return false;
+    else if(statusFilter&&statusFilter!=='running'&&st!==statusFilter)return false;
+    if(q){
+      const hay=(it.run.run_id+' '+(it.source_label||'')+' '+(it.verdict_level||'')+' '+(VZ[it.verdict_level]||'')+' '+st).toLowerCase();
+      if(!hay.includes(q))return false;
+    }
+    return true;
+  });
   const slice=rows.slice((page-1)*per,page*per);
   $('runs').innerHTML=slice.map(it=>{
     const run=it.run;
-    return '<tr><td><input type="checkbox" style="width:auto;margin-right:6px" '
+    const v=it.verdict_level||'';
+    const vHtml=v
+      ?(verdictPill(v)+(it.publication_status==='fallback'?' <span class="pill warn">兜底</span>':''))
+      :(run.status==='failed'?'<span class="muted">失败未出报告</span>':'<span class="muted">—</span>');
+    const rCnt=(it.rounds_count!=null&&it.rounds_count>0)?(it.rounds_count+' 轮'):'—';
+    const dur=fmtSec(it.duration_seconds);
+    const tok=fmtTokCompact(it.token_usage);
+    const metricsHtml='<div class="wb-metrics">'+rCnt+' · '+dur+'<br><small>Token '+tok+'</small></div>';
+    const dsHref=it.dataset_id
+      ?('/workbench/events/'+encodeURIComponent('ref:'+it.dataset_id))
+      :('/workbench/events/'+encodeURIComponent('alert:'+run.run_id));
+    return '<tr>'
+      +'<td style="white-space:nowrap"><input type="checkbox" style="width:auto;margin-right:6px" '
       +(picked.includes(run.run_id)?'checked':'')+' onclick="togglePick(\''+run.run_id+'\',this)">'
-      +'<a class="id-short" href="/workbench/runs/'+run.run_id+'">'+esc(shortId(run.run_id))+'</a>'
-      +'<br><span class="muted" style="font-size:10.5px">'+relTime(run.started_at)+'</span></td>'
-      +'<td>'+esc(it.source_label||'手工告警')+'<span class="muted"> · '+esc(it.profile_label||'—')+'</span></td>'
-      +'<td>'+pill(run.status)+'</td><td>'+esc(it.stage_label||run.stage)+'</td>'
-      +'<td>'+tokenCell(it.token_usage)+'</td>'
-      +'<td>'+(run.report_id?'<a class="report-link" href="/workbench/runs/'+run.run_id+'">查看报告</a>':'<span class="muted">—</span>')+'</td>'
-      +'<td>'+(run.status!=='running'&&run.status!=='queued'
-        ?'<button class="btn ghost small" onclick="replay(event,\''+run.run_id+'\')">重放</button>':'')
-      +(run.status==='awaiting_approval'?' <a class="btn small" href="/workbench/approvals">审批</a>':'')
+      +'<a class="id-short" style="font-weight:700" href="/workbench/runs/'+run.run_id+'">'+esc(shortId(run.run_id))+'</a>'
+      +'<br><span class="muted" style="font-size:11px;margin-left:20px">'+relTime(run.started_at)+'</span></td>'
+      +'<td style="white-space:nowrap"><a style="font-weight:600" href="'+dsHref+'">'+esc(it.source_label||'历史告警')+'</a></td>'
+      +'<td>'+pill(run.status)+'</td>'
+      +'<td style="white-space:nowrap">'+vHtml+'</td>'
+      +'<td>'+metricsHtml+'</td>'
+      +'<td style="white-space:nowrap">'
+      +'<a class="btn ghost small" href="/workbench/runs/'+run.run_id+'">查看轨迹</a>'
       +'</td></tr>';
-  }).join('')||('<tr><td colspan="7">'+emptyState('还没有调查任务',
-    '到 <a href="/workbench/events">安全事件</a> 页选择一个事件发起排查，AI 会逐轮调查。')+'</td></tr>');
+  }).join('')||('<tr><td colspan="6">'+emptyState('没有匹配的调查记录',
+    '切换状态筛选，或到 <a href="/workbench/events">场景数据集</a> 页发起一次新调查。')+'</td></tr>');
   $('pager').innerHTML='';$('pager').appendChild(pager(rows.length,page,per,p=>{page=p;renderTable()}));
   picked=picked.filter(id=>runs.some(r=>r.run.run_id===id));
-  const cb=document.getElementById('cmpbar');
-  if(cb)cb.innerHTML=picked.length===2
-    ?('<span>已选 2 次调查</span> <button class="btn small" onclick="goCompare()">对比选中</button>'
-      +' <button class="btn ghost small" onclick="picked=[];renderTable()">清空</button>')
-    :'<span class="muted">勾选两次调查可对比结论与成本</span>';
+  const btn=$('cmp-btn');
+  if(btn){
+    btn.disabled=picked.length!==2;
+    btn.textContent='对比选中 ('+picked.length+'/2)';
+  }
 }
 async function loadRuns(){
   const {ok,data,error}=await safeFetch('/api/runs');
   if(!ok){showError('errbox',error,loadRuns);return}
   const eb=document.getElementById('errbox');if(eb)eb.innerHTML='';
   runs=data.runs||[];
-  const c=k=>runs.filter(x=>x.run.status===k).length;
-  $('kpis').innerHTML=
-    '<div class="kpi"><small>总运行</small><b>'+runs.length+'</b></div>'+
-    '<div class="kpi"><small>已完成</small><b style="color:var(--ok)">'+c('completed')+'</b></div>'+
-    '<div class="kpi"><small>失败</small><b style="color:var(--bad)">'+c('failed')+'</b></div>'+
-    '<div class="kpi"><small>待审批</small><b style="color:var(--violet)">'+c('awaiting_approval')+'</b></div>';
+  renderPills();
   renderTable();
-  const ap=await (await fetch('/api/approvals')).json();
-  const n=(ap.approvals||[]).length;
-  $('approval-line').innerHTML=n?('有 <b>'+n+'</b> 项处置方案待审批 → <a href="/workbench/approvals">进入审批台</a>'):'当前没有待审批的处置方案。';
 }
 function replay(ev,id){
   confirmModal('重放运行','将为 <span class="mono">'+id+'</span> 产生一条新运行（当前代码与配置重跑，原运行保留）。',async()=>{
@@ -875,109 +1143,143 @@ function togglePause(){paused=!paused;$('pause').textContent=paused?'恢复刷�
 let lastTick=0;
 setInterval(()=>{if(!paused){loadRuns();lastTick=Date.now();}},4000);
 setInterval(()=>{const h=document.getElementById('refresh-hint');
-  if(h&&lastTick)h.textContent='· 更新于 '+Math.round((Date.now()-lastTick)/1000)+' 秒前';},1000);
+  if(h&&lastTick)h.textContent=Math.round((Date.now()-lastTick)/1000)+'s 前刷新';},1000);
 loadRuns();
 </script>"""
     return shell("调查中心", "workbench", body.strip(),
-                 sub="发起 · 监督 · 审批 · 调测", approvals_count=pending_count)
+                 sub="运行历史 · 结论、性能与双运行对比", approvals_count=pending_count)
 
 
 def render_events() -> str:
     body = r"""
-<div class="card" style="margin-bottom:14px"><h2>提交新告警 <span class="hint">单条对象或 JSON 数组批量 · 调查后停在审批等待人工决策</span></h2>
-  <textarea id="alert" placeholder='{"File_id":"f-1","File_hash":"&lt;sha256&gt;","File_path":"/tmp/.cache/sysupd","Sub_asset":"payment-api-prod-01"}'></textarea>
-  <div style="margin-top:10px;display:flex;gap:8px">
-    <button class="btn" onclick="startAlert(event)">建案并调查</button>
-    <button class="btn ghost" onclick="batchAlert(event)">批量导入</button>
-  </div>
-</div>
+<style>
+.ev-toolbar{padding:10px 14px;margin-bottom:14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.ev-rowlist{display:flex;flex-direction:column;gap:10px}
+.ev-row{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);
+  padding:14px 16px;box-shadow:var(--shadow);display:flex;flex-direction:column;gap:10px}
+.ev-row:hover{border-color:#b8ddd6;box-shadow:var(--shadow-lift)}
+.ev-top{display:flex;justify-content:space-between;align-items:flex-start;gap:14px;flex-wrap:wrap}
+.ev-id{min-width:0;flex:1}
+.ev-path{font:700 14px/1.4 "JetBrains Mono",Consolas,monospace;color:var(--ink);word-break:break-all}
+.ev-title{font-size:12.5px;color:#334155;margin-top:2px}
+.ev-sub{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:5px;font-size:12px;color:var(--muted)}
+.ev-acts{display:flex;gap:8px;align-items:center;flex-wrap:wrap;flex-shrink:0;max-width:100%}
+.ev-lab .ev-path{font-family:inherit;font-size:15px}
+.ev-lab .ev-acts a{padding:6px 13px;text-decoration:none}
+.ev-bottom{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;
+  padding-top:9px;border-top:1px solid #f1f5f9}
+.ev-domains{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.ev-status{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:12px;margin-left:auto}
+</style>
 <div id="errbox"></div>
-<div class="kpis" id="stats"></div>
-<div class="card" style="padding:10px 16px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
-  <input id="fq" placeholder="搜索文件路径、主机" style="max-width:260px" oninput="renderCards()">
-  <select id="fsrc" style="width:180px" onchange="renderCards()"><option value="">全部来源</option></select>
-  <select id="fstate" style="width:160px" onchange="renderCards()">
-    <option value="">全部状态</option><option value="open">待处置</option>
-    <option value="done">已排查</option><option value="bad">判定恶意</option>
-  </select>
+<div class="card ev-toolbar">
+  <input id="fq" placeholder="搜索文件路径、主机、场景或案件 ID" style="max-width:300px" oninput="renderRows()">
+  <select id="fsrc" style="width:160px" onchange="renderRows()"><option value="">全部来源</option></select>
   <span class="muted" id="fcount" style="margin-left:auto;font-size:12px"></span>
 </div>
-<div class="evgrid" id="cards"><div class="card"><div class="skel"></div><div class="skel"></div></div></div>
+<div class="ev-rowlist" id="rows"><div class="card"><div class="skel"></div><div class="skel"></div></div></div>
 <script>
-async function startAlert(ev){
-  let alert;try{alert=JSON.parse($('alert').value)}catch(e){toast('告警 JSON 不合法','bad');return}
-  ev.target.disabled=true;
-  const {ok,data,error}=await safeFetch('/api/intake',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({alert})});
-  ev.target.disabled=false;
-  if(ok){toast('已建案，正在跳转实时调查','ok');location.href='/workbench/runs/'+data.run_id;}
-  else toast('失败：'+esc(error),'bad');
-  load();
-}
-async function batchAlert(ev){
-  let arr;try{arr=JSON.parse($('alert').value)}catch(e){toast('JSON 不合法','bad');return}
-  if(!Array.isArray(arr)){toast('批量导入需要 JSON 数组','bad');return}
-  const {ok,data,error}=await safeFetch('/api/intake/batch',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({alerts:arr})});
-  if(ok)toast('批量建案 '+data.accepted+' 条'+(data.failed?'，失败 '+data.failed+' 条':''),'ok');
-  else toast('失败：'+esc(error),'bad');
-  load();
-}
+const DOMAIN_ZH={
+  process:'进程',network:'网络',socket:'套接字',file:'文件',
+  service:'服务',package:'软件包',asset:'资产',authentication:'认证',extension:'扩展'
+};
 let allItems=[];
 async function load(){
   const {ok,data,error}=await safeFetch('/api/events');
   if(!ok){showError('errbox',error,load);return}
   const eb=document.getElementById('errbox');if(eb)eb.innerHTML='';
-  const items=data.events||[];
-    allItems=items;
-  const verdictOf=e=>e.verdict||'';
-  // Mutually exclusive buckets that add up to the total: a run that published
-  // "insufficient evidence" is a decided outcome, not an open one.
-  const malicious=items.filter(e=>['confirmed_malicious','likely_malicious'].includes(verdictOf(e))).length;
-  const benign=items.filter(e=>['benign','likely_benign'].includes(verdictOf(e))).length;
-  const undetermined=items.filter(e=>['suspicious','insufficient_evidence'].includes(verdictOf(e))).length;
-  const openCount=items.filter(e=>!verdictOf(e)).length;
-  const srcs=[...new Set(items.map(e=>e.source_label||e.source))];
+  allItems=data.events||[];
+  const srcs=[...new Set(allItems.map(e=>e.source_label||e.source).filter(Boolean))];
   document.getElementById('fsrc').innerHTML='<option value="">全部来源</option>'
     +srcs.map(x=>'<option>'+esc(x)+'</option>').join('');
-  document.getElementById('stats').innerHTML=
-    '<div class="kpi"><div class="top"><div class="chip-ico indigo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg></div><small>事件总量</small></div><b>'+items.length+'</b></div>'+
-    '<div class="kpi"><div class="top"><div class="chip-ico violet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/></svg></div><small>未定论</small></div><b style="color:var(--violet)">'+undetermined+'</b></div>'+
-    '<div class="kpi"><div class="top"><div class="chip-ico red"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></div><small>判定恶意</small></div><b style="color:var(--bad)">'+malicious+'</b></div>'+
-    '<div class="kpi"><div class="top"><div class="chip-ico green"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 6L9 17l-5-5"/></svg></div><small>判定良性</small></div><b style="color:var(--ok)">'+benign+'</b></div>'
-    +'<div class="kpi"><div class="top"><div class="chip-ico indigo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/></svg></div><small>待排查</small></div><b>'+openCount+'</b></div>';
-  renderCards();
+  renderRows();
 }
-function renderCards(){
-  const items=allItems||[];
+async function launchDataset(dsId,profileId,btn){
+  btn.disabled=true;
+  const {ok,data,error}=await safeFetch('/api/investigations',{
+    method:'POST',headers:{'content-type':'application/json'},
+    body:JSON.stringify({reference_dataset_id:dsId,profile_id:profileId})
+  });
+  btn.disabled=false;
+  if(ok){toast('已发起调查，正在跳转运行轨迹','ok');location.href='/workbench/runs/'+encodeURIComponent(data.run_id);}
+  else toast('发起失败：'+esc(error),'bad');
+}
+async function replayAlert(runId,btn){
+  btn.disabled=true;
+  const {ok,data,error}=await safeFetch('/api/runs/'+encodeURIComponent(runId)+'/replay',{method:'POST'});
+  btn.disabled=false;
+  if(ok){toast('已重放调查，正在跳转运行轨迹','ok');location.href='/workbench/runs/'+encodeURIComponent(data.run_id);}
+  else toast('重放失败：'+esc(error),'bad');
+}
+function renderRows(){
   const q=(document.getElementById('fq').value||'').toLowerCase();
   const src=document.getElementById('fsrc').value;
-  const st=document.getElementById('fstate').value;
-  const rows=items.filter(e=>{
-    if(q&&!((e.file_path||'')+(e.host||'')).toLowerCase().includes(q))return false;
+  const rows=allItems.filter(e=>{
+    if(q&&!((e.file_path||'')+(e.host||'')+(e.case_id||'')+(e.dataset_id||'')+(e.title||'')+Object.keys(e.rule_counts||{}).join('')).toLowerCase().includes(q))return false;
     if(src&&(e.source_label||e.source)!==src)return false;
-    if(st==='open'&&e.verdict)return false;
-    if(st==='done'&&!e.verdict)return false;
-    if(st==='bad'&&!['confirmed_malicious','likely_malicious'].includes(e.verdict||''))return false;
     return true;
   });
   const fc=document.getElementById('fcount');
-  if(fc)fc.textContent='显示 '+rows.length+' / '+items.length+' 个事件';
-  document.getElementById('cards').innerHTML=rows.map(e=>{
-    const v=e.verdict||'';const sev=SEV[v]||'#64748b';
-    const vlabel=v?(VZ[v]||v):'未定论';
-    return '<div class="evcard"><div class="sev" style="background:'+sev+'"></div>'
-    +'<div class="body"><div class="file">'+esc(e.file_path)+'</div>'
-    +'<div class="meta"><span>主机 '+esc(e.host)+'</span><span>'+esc(e.source_label||e.source)+'</span></div>'
-    +'<div class="meta">'
-    +(v?'<span class="pill '+(VP[v]||'muted')+'">'+esc(vlabel)+'</span>':'<span class="pill muted">未定论</span>')
-    +(e.data_sources!=null?'<span class="muted" style="font-size:11px">'+e.data_sources+' 类证据可查</span>':'')
-    +'</div></div>'
-    +'<div class="foot"><span class="muted" style="font-size:11px">'+(e.latest_status?'最近状态 '+zhStatus(e.latest_status):'尚未排查')+'</span>'
-    +'<a class="btn small" href="/workbench/events/'+encodeURIComponent(e.event_id)+'">'+(e.verdict?'查看':'去排查')+'</a></div></div>';
-  }).join('')||('<div class="card">'+emptyState('没有匹配的安全事件','换个筛选条件，或清空搜索框。')+'</div>');
+  if(fc)fc.textContent='共 '+rows.length+' / '+allItems.length+' 个可调查样本';
+  document.getElementById('rows').innerHTML=rows.map((e,idx)=>{
+    const domains=(e.data_domains||[]);
+    const domHtml=domains.length
+      ?domains.map(d=>'<span class="tag" title="'+(DOMAIN_ZH[d.type]||d.type)+'：'+d.count+' 条">'
+          +esc(DOMAIN_ZH[d.type]||d.type)+' '+d.count+'</span>').join('')
+      :'<span class="muted" style="font-size:12px">共享实体数据层</span>';
+    if(e.kind==='report_exports'){
+      const url='/workbench/events/'+encodeURIComponent(e.event_id);
+      const rules=Object.entries(e.rule_counts).map(([name,n])=>esc(name)+' '+n+' 条').join(' · ');
+      return '<div class="ev-row ev-lab"><div class="ev-top"><div class="ev-id">'
+        +'<div class="ev-path">'+esc(e.title)+'</div><div class="ev-sub">'
+        +'<span class="pill info">'+esc(e.source_label)+'</span><b>'+esc(e.host)+'</b>'
+        +'<span>'+e.job_count+' 个任务 · '+e.activity_count+' 条活动</span></div></div>'
+        +'<div class="ev-acts"><a class="btn ghost small" href="'+url+'#data">查看数据</a>'
+        +(e.alert_count?'<a class="btn small" href="'+url+'#alerts">选择告警（'+e.alert_count+'）</a>':'')
+        +'</div></div><div class="ev-bottom"><div class="ev-domains">'+domHtml+'</div>'
+        +'<div class="ev-status">'+(rules?rules+' · 已调查 '+e.investigated+'/'+e.alert_count:'无告警')+'</div></div></div>';
+    }
+    const v=e.verdict||'';
+    const verdictHtml=v?verdictPill(v):'<span class="pill muted">未定论</span>';
+    const latestHtml=e.latest_run_id
+      ?((e.latest_status?pill(e.latest_status):'')
+        +'<a class="mono" href="/workbench/runs/'+encodeURIComponent(e.latest_run_id)+'">最近轨迹</a>'
+        +(e.run_count>1?'<span class="muted">共 '+e.run_count+' 次</span>':''))
+      :'<span class="muted">尚未运行</span>';
+    let actionHtml='';
+    if(e.dataset_id){
+      actionHtml='<button class="btn small" onclick="launchDataset(\''+esc(e.dataset_id)+'\',\''+esc(e.default_profile_id||'')+'\',this)">发起调查</button>'
+        +'<a class="btn ghost small" href="/workbench/events/'+encodeURIComponent(e.event_id)+'">详情</a>';
+    } else if(e.latest_run_id){
+      actionHtml='<button class="btn small" onclick="replayAlert(\''+esc(e.latest_run_id)+'\',this)">重放调查</button>'
+        +'<a class="btn ghost small" href="/workbench/events/'+encodeURIComponent(e.event_id)+'">详情</a>';
+    } else {
+      actionHtml='<a class="btn ghost small" href="/workbench/events/'+encodeURIComponent(e.event_id)+'">详情</a>';
+    }
+    return '<div class="ev-row">'
+      +'<div class="ev-top"><div class="ev-id">'
+      +'<div class="ev-path">'+esc(e.file_path)+'</div>'
+      +(e.title?'<div class="ev-title">'+esc(e.title)+'</div>':'')
+      +'<div class="ev-sub">'
+      +'<span class="pill info">'+esc(e.badge||e.source_label||e.source)+'</span>'
+      +'<span>主机 <b>'+esc(e.host)+'</b></span>'
+      +(e.case_id?'<span class="mono">'+esc(e.case_id)+'</span>':'')
+      +'</div></div>'
+      +'<div class="ev-acts">'+actionHtml+'</div></div>'
+      +'<div class="ev-bottom">'
+      +'<div class="ev-domains"><span class="muted" style="font-size:11.5px">可用数据：</span>'+domHtml+'</div>'
+      +'<div class="ev-status">'+verdictHtml+latestHtml+'</div>'
+      +'</div></div>';
+  }).join('')||('<div class="card">'+emptyState('没有匹配的样本','更换筛选条件或清空搜索框。')+'</div>');
 }
 load();
 </script>"""
-    return shell("安全事件", "events", body.strip(), sub="事件队列 · 从事件发起排查")
+    return shell("场景数据集", "events", body.strip(), sub="查看活动数据，选择告警发起调查")
+
+
+def render_report_scene(detail: dict) -> str:
+    return shell(_html.escape(detail["title"]), "events", report_scene.render(detail),
+                 sub=_html.escape(detail["host"]) + " · WSL 仿真")
 
 
 def render_event_detail(event_id: str, detail: dict, fields_html: str,
@@ -986,276 +1288,603 @@ def render_event_detail(event_id: str, detail: dict, fields_html: str,
         return _html.escape("" if v is None else str(v))
 
     title = detail.get("title") or (detail.get("payload") or {}).get("File_path") or "安全事件"
-    # "Investigated" means this case actually has runs, not merely that a
-    # case id exists (the payload always carries one).
     closed = "尚未排查" not in str(detail.get("runs_html") or "尚未排查")
     badge = detail.get("badge")
     lead = detail.get("lead")
+    payload = detail.get("payload") or {}
+    host_val = str(payload.get("Sub_asset") or payload.get("sub_asset") or payload.get("source") or "—")
+    fpath_val = str(payload.get("File_path") or payload.get("filePath") or payload.get("file_path") or "—")
 
+    steps = detail.get("steps") or []
+    steps_html = (
+        "<div style='display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;margin-top:8px'>"
+        + "".join(
+            "<div style='border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:10px;"
+            "padding:10px 12px;background:#fbfdfc'>"
+            f"<div style='display:flex;align-items:center;gap:8px;margin-bottom:4px'>"
+            f"<span class='tag'>{esc(t)}</span><b>{esc(stage)}</b></div>"
+            f"<div class='muted' style='font-size:12px;line-height:1.55'>{esc(desc)}</div></div>"
+            for t, stage, desc in steps
+        )
+        + "</div>"
+    ) if steps else "<p class='muted'>该历史告警暂无预置行为剧本说明。</p>"
+
+    ds_meta_items = [
+        ("数据集 ID", detail.get("dataset_id") or detail.get("event_id") or "—"),
+        ("数据版本", detail.get("dataset_version") or "—"),
+        ("预置方式", detail.get("source") or "—"),
+        ("业务资产画像", (f"{detail.get('asset')}（{detail.get('asset_meta')}）" if detail.get("asset") else host_val)),
+        ("预期风险特征", detail.get("risk") or "—"),
+        ("覆盖与验证边界", detail.get("scope") or "—"),
+    ]
+    ds_meta_html = (
+        "<table class='field-table'><tbody>"
+        + "".join(
+            f"<tr><td>{esc(k)}</td><td>{esc(v)}</td></tr>"
+            for k, v in ds_meta_items
+        )
+        + "</tbody></table>"
+    )
 
     body = (
-        "<div class='grid' style='grid-template-columns:minmax(0,1.5fr) minmax(0,1fr)'>"
-        "<div>"
-        + "<div class='card'>"
-        + ("<div style='display:flex;gap:8px;margin-bottom:8px;flex-wrap:wrap'>"
-           + (f"<span class='pill violet'>{esc(badge)}</span>" if badge else "")
-           + (f"<span class='pill ok'>已闭环</span>" if closed else "<span class='pill warn'>待处置</span>")
-           + "</div>")
-        + f"<h2 style='font-size:16px;margin:0 0 6px'>{esc(title)}</h2>"
-        + (f"<p class='muted' style='margin:0 0 8px;font-size:12.5px'>{esc(lead)}</p>" if lead else "")
-        + f"<div class='report-sec'><h4>告警要点</h4>{fields_html}</div>"
-        + "<details style='margin-top:10px'><summary class='muted'>原始告警载荷</summary>"
-        + "<pre style='white-space:pre-wrap;overflow-wrap:anywhere;font:11px/1.6 Consolas,monospace;"
-        + "background:#fbfbfd;border:1px solid var(--line);border-radius:var(--r-sm);padding:10px;"
-        + "max-height:280px;overflow:auto;margin-top:8px'>"
-        + esc(_json.dumps(detail.get("payload") or {}, ensure_ascii=False, indent=1))
-        + "</pre></details></div>"
-        + ("<div class='card'><h2>该案件的调查记录</h2>" + runs_html + "</div>" if runs_html else "")
+        "<style>"
+        ".evd-bar{background:var(--surface);border:1px solid var(--line);border-radius:12px;"
+        "padding:9px 14px;margin-bottom:12px;box-shadow:var(--shadow)}"
+        ".evd-bar-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}"
+        ".evd-bar-main{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;flex:1}"
+        ".evd-tabs{display:flex;gap:6px;margin-bottom:12px;background:#fff;border:1px solid var(--line);"
+        "border-radius:12px;padding:5px;box-shadow:var(--shadow)}"
+        ".evd-tabs button{border:0;background:transparent;padding:6px 14px;border-radius:8px;font-size:13px;"
+        "font-weight:600;color:var(--muted);cursor:pointer}"
+        ".evd-tabs button.on{background:#e4f5f1;color:#0b746a}"
+        ".evd-pane{display:none}.evd-pane.on{display:block}"
+        ".evd-graph-grid{display:grid;grid-template-columns:250px minmax(0,1fr);gap:14px;align-items:start}"
+        "@media(max-width:920px){.evd-graph-grid{grid-template-columns:1fr}}"
+        ".evd-elist{max-height:560px;overflow:auto;display:flex;flex-direction:column;gap:4px}"
+        ".evd-ebtn{width:100%;text-align:left;border:1px solid transparent;border-radius:8px;padding:7px 9px;"
+        "background:transparent;cursor:pointer;display:flex;align-items:center;gap:8px;font-size:12px;color:var(--ink)}"
+        ".evd-ebtn:hover,.evd-ebtn.on{background:#e8f7f4;border-color:#b8e2da;color:#0f766e}"
+        ".evd-dot{width:8px;height:8px;border-radius:50%;flex:0 0 8px}"
+        ".evd-canvas{height:clamp(500px,calc(100vh - 300px),680px);border:1px solid var(--line);border-radius:12px;"
+        "background:radial-gradient(circle at 50% 42%,#fff 0,#f7fbfa 75%)}"
+        ".evd-filters{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px}"
+        ".evd-filters button{border:1px solid var(--line);background:#fff;border-radius:999px;padding:4px 12px;"
+        "font-size:12px;cursor:pointer;color:var(--muted)}"
+        ".evd-filters button.on{background:var(--accent-soft);border-color:#5eead4;color:var(--accent);font-weight:700}"
+        "</style>"
+        "<div class='evd-bar'><div class='evd-bar-row'>"
+        "<div class='evd-bar-main'>"
+        "<a class='btn ghost small' href='/workbench/events'>← 返回数据集</a>"
+        + (f"<span class='pill violet'>{esc(badge)}</span>" if badge else "")
+        + ("<span class='pill ok'>已排查</span>" if closed else "<span class='pill warn'>待排查</span>")
+        + f"<b class='mono' style='font-size:13.5px'>{esc(fpath_val)}</b>"
+        + f"<span class='muted' style='font-size:12px'>主机 <b>{esc(host_val)}</b></span>"
         + "</div>"
-        + "<div>"
-        + "<div class='card'><h2>可访问数据 <span class='hint'>发起前先看证据在哪</span></h2>" + sources_html + "</div>"
-        + "<div class='card'><h2>排查行动</h2>" + launch_html + "</div>"
+        + "<div style='display:flex;gap:8px;align-items:center;flex-shrink:0'>"
+        + launch_html
+        + "</div></div></div>"
+        "<div class='evd-tabs' role='tablist'>"
+        "<button type='button' class='on' onclick='evTab(0,this)'>场景概览与剧本</button>"
+        "<button type='button' onclick='evTab(1,this)'>实体关联图谱</button>"
+        "<button type='button' onclick='evTab(2,this)'>环境活动数据表</button>"
+        "<button type='button' onclick='evTab(3,this)'>历史调查记录</button></div>"
+        "<div class='evd-pane on' id='evp0'>"
+        "<div class='card'><h2>预置行为剧本 <span class='hint'>这套数据集里实际埋设的行为链路与时间线</span></h2>"
+        + f"<div style='font-weight:700;font-size:14.5px;margin-bottom:4px'>{esc(title)}</div>"
+        + (f"<p class='muted' style='margin:0 0 10px;font-size:13px'>{esc(lead)}</p>" if lead else "")
+        + steps_html + "</div>"
+        "<div class='card'><h2>数据集预置元信息 <span class='hint'>如何构成、资产背景与预期验证范围</span></h2>"
+        + ds_meta_html + "</div>"
+        "<div class='card'><h2>入口触发告警 <span class='hint'>安全设备最初看到的触发点</span></h2>"
+        + fields_html
+        + "<details style='margin-top:10px'><summary class='muted' style='cursor:pointer;font-size:12px'>查看原始告警 JSON</summary>"
+        + "<pre style='white-space:pre-wrap;overflow-wrap:anywhere;font:11px/1.6 Consolas,monospace;"
+        "background:#fbfbfd;border:1px solid var(--line);border-radius:var(--r-sm);padding:10px;"
+        "max-height:260px;overflow:auto;margin-top:6px'>"
+        + esc(_json.dumps(payload, ensure_ascii=False, indent=1))
+        + "</pre></details></div></div>"
+        "<div class='evd-pane' id='evp1'>"
+        "<div class='evd-graph-grid'>"
+        "<div class='card' style='margin-bottom:0'><h2>邻域实体 <span class='hint' id='evg-count'>加载中…</span></h2>"
+        "<div style='display:flex;gap:6px;margin-bottom:8px'>"
+        "<input id='evg-search' placeholder='筛选实体' style='padding:4px 8px;font-size:12px' oninput='renderEntityList()'>"
+        "<select id='evg-type' style='width:90px;padding:4px 6px;font-size:12px' onchange='renderEntityList()'><option value=''>全部</option></select>"
+        "</div>"
+        "<div class='evd-elist' id='evg-list'><div class='skel'></div></div></div>"
+        "<div class='card' style='margin-bottom:0'>"
+        "<div style='display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px'>"
+        "<h2 style='margin:0'>锚点邻域图谱 <span class='hint' id='evg-rel-count'></span></h2>"
+        "<div style='display:flex;gap:6px;align-items:center;flex-wrap:wrap'>"
+        "<select id='evg-hops' style='width:76px;padding:3px 6px;font-size:12px' onchange='reloadGraph()'>"
+        "<option value='1'>1 跳</option><option value='2' selected>2 跳</option><option value='3'>3 跳</option></select>"
+        "<select id='evg-cap' style='width:92px;padding:3px 6px;font-size:12px' onchange='reloadGraph()'>"
+        "<option value='20'>上限 20</option><option value='30' selected>上限 30</option><option value='60'>上限 60</option></select>"
+        "<button type='button' class='btn ghost small' id='evg-reset-anchor' onclick='resetToAnchor()' hidden>回到锚点</button>"
+        "</div></div>"
+        "<div id='evg-trunc' class='fallback-warn' style='display:none;margin:0 0 8px;padding:6px 10px'></div>"
+        "<div id='evg-canvas' class='evd-canvas'></div>"
+        "<div id='evg-info' style='margin-top:10px;font-size:12px' class='muted'>点击左侧实体或图谱节点查看属性与关联关系。</div>"
+        "</div></div></div>"
+        "<div class='evd-pane' id='evp2'>"
+        "<div class='card'><h2>本事件活动数据 <span class='hint' id='eva-count'>加载中…</span></h2>"
+        "<div style='display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px'>"
+        "<label style='display:inline-flex;align-items:center;gap:6px;margin:0;cursor:pointer;font-size:12.5px;color:var(--ink)'>"
+        "<input type='checkbox' id='eva-anchor-only' checked style='width:auto' onchange='evaPage=1;loadEventActivities()'>"
+        "仅看与告警锚点相关活动</label>"
+        "<input id='eva-q' placeholder='搜索进程、路径、IP、服务…' style='max-width:240px;padding:4px 9px;font-size:12px' oninput='scheduleActSearch()'>"
+        "</div>"
+        "<div class='evd-filters' id='eva-filters'></div>"
+        "<table><thead><tr><th style='width:165px'>观测时间</th><th style='width:85px'>数据域</th>"
+        "<th style='width:90px'>操作</th><th>关键内容</th><th style='width:95px'>原文</th></tr></thead>"
+        "<tbody id='eva-rows'><tr><td colspan='5'><div class='skel'></div></td></tr></tbody></table>"
+        "<div id='eva-pager' class='pager'></div>"
+        "</div></div>"
+        "<div class='evd-pane' id='evp3'>"
+        "<div class='card'><h2>该数据集的调查记录</h2>"
+        + (runs_html or "<p class='muted'>尚未排查</p>")
         + "</div></div>"
+        "<script src='/assets/vendor/vis-network-10.1.5.min.js'></script>"
+        "<script>"
+        f"const EV_ID={_json.dumps(event_id, ensure_ascii=False)};"
+        r"""
+function toggleEvdInfo(){
+  const d=document.getElementById('evd-info-drawer'),b=document.getElementById('evd-toggle-info');
+  if(!d||!b)return;
+  d.hidden=!d.hidden;
+  b.textContent=d.hidden?'展开事件说明 ▾':'收起事件说明 ▴';
+}
+function evTab(idx,btn){
+  document.querySelectorAll('.evd-tabs button').forEach(b=>b.classList.remove('on'));
+  btn.classList.add('on');
+  document.querySelectorAll('.evd-pane').forEach(p=>p.classList.remove('on'));
+  document.getElementById('evp'+idx).classList.add('on');
+  if(idx===1&&evNetwork)setTimeout(()=>evNetwork.fit({animation:{duration:200}}),50);
+}
+const EV_TYPES={
+  host:{label:'主机',color:'#159a88'},process:{label:'进程',color:'#548ed8'},
+  file:{label:'文件',color:'#cb9636'},network_endpoint:{label:'网络端点',color:'#db806c'},
+  service:{label:'服务',color:'#45a1b2'},package:{label:'软件包',color:'#83aa58'},
+  user:{label:'账号',color:'#947ac7'},business_asset:{label:'业务资产',color:'#bb9078'}
+};
+const EV_RELS={
+  hosts:'承载',parent_of:'父子进程',executes:'执行',acts_on:'操作',connects_to:'连接',
+  observed_connection:'连接',observed_executable:'程序文件',listens_on:'监听',
+  uses_socket:'套接字',configured_to_execute:'配置执行',owns:'归属'
+};
+const EV_DOM_ZH={
+  process:'进程',network:'网络',socket:'套接字',file:'文件',
+  service:'服务',package:'软件包',asset:'资产',authentication:'认证',extension:'扩展'
+};
+let evNetwork=null,evGraphData=null,evCenter=null,evSelected=null;
+let evActiveDomain='',evaPage=1,evaTimer=null,evaSourcesLoaded=false;
+function evShortName(n){
+  const a=n.attributes||{},t=n.entity_type,raw=String(n.display_name||n.entity_ref);
+  const base=v=>String(v).replace(/\\/g,'/').split('/').filter(Boolean).pop()||String(v);
+  if(t==='process'&&(a.process_name||a.executable))return (a.process_name||base(a.executable))+(a.pid!=null?' ('+a.pid+')':'');
+  if(t==='file'&&a.path)return base(a.path);
+  if(t==='network_endpoint'&&raw.startsWith('endpoint:'))return raw.slice(9);
+  return raw;
+}
+function recenterOn(ref){evCenter=ref;reloadGraph();}
+function resetToAnchor(){evCenter=null;reloadGraph();}
+function renderEntityList(){
+  if(!evGraphData)return;
+  const q=(document.getElementById('evg-search').value||'').toLowerCase();
+  const tf=document.getElementById('evg-type').value;
+  const ents=(evGraphData.entities||[]).filter(e=>{
+    if(tf&&e.entity_type!==tf)return false;
+    if(q&&!(evShortName(e)+' '+e.entity_ref+' '+e.entity_type).toLowerCase().includes(q))return false;
+    return true;
+  });
+  const list=document.getElementById('evg-list');
+  list.innerHTML=ents.map(e=>{
+    const meta=EV_TYPES[e.entity_type]||{label:e.entity_type,color:'#64748b'};
+    const hop=e.hop_distance===0?'中心':(e.hop_distance!=null?e.hop_distance+'跳':'');
+    return '<button type="button" class="evd-ebtn'+(e.entity_ref===evSelected?' on':'')+'" data-ref="'+esc(e.entity_ref)+'">'
+      +'<span class="evd-dot" style="background:'+meta.color+'"></span>'
+      +'<span style="min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(evShortName(e))+'</span>'
+      +(hop?'<span class="tag" style="font-size:9.5px;padding:0 5px">'+esc(hop)+'</span>':'')
+      +'</button>';
+  }).join('')||'<p class="muted" style="font-size:12px">无匹配实体</p>';
+  list.querySelectorAll('.evd-ebtn').forEach(btn=>btn.addEventListener('click',()=>{
+    const ref=btn.dataset.ref;
+    showEntityDetail(ref);
+    if(evNetwork)evNetwork.selectNodes([ref]);
+  }));
+}
+function showEntityDetail(ref){
+  if(!evGraphData)return;
+  evSelected=ref;
+  const node=(evGraphData.entities||[]).find(e=>e.entity_ref===ref);
+  document.querySelectorAll('.evd-ebtn').forEach(b=>b.classList.toggle('on',b.dataset.ref===ref));
+  if(!node)return;
+  const rels=(evGraphData.relations||[]).filter(r=>r.source_entity_ref===ref||r.target_entity_ref===ref);
+  const byRef=Object.fromEntries((evGraphData.entities||[]).map(e=>[e.entity_ref,e]));
+  const attrs=Object.entries(node.attributes||{}).filter(([,v])=>v!==null&&v!==undefined&&v!=='')
+    .slice(0,8).map(([k,v])=>'<span class="tag">'+esc(k)+'='+esc(typeof v==='object'?JSON.stringify(v):v)+'</span>').join(' ');
+  const relHtml=rels.map(r=>{
+    const other=r.source_entity_ref===ref?byRef[r.target_entity_ref]:byRef[r.source_entity_ref];
+    const dir=r.source_entity_ref===ref?'→':'←';
+    const cnt=r.count>1?' ×'+r.count:'';
+    return '<li>'+dir+' <b>'+esc((EV_RELS[r.relation_type]||r.relation_type)+cnt)+'</b> '
+      +esc(other?evShortName(other):r.target_entity_ref)+'</li>';
+  }).join('')||'<li class="muted">无直接关系</li>';
+  const recenterBtn=ref!==evGraphData.center_ref
+    ?(' <button type="button" class="btn ghost small" style="margin-left:8px" onclick="recenterOn(\''+esc(ref)+'\')">以此为中心展开</button>')
+    :'';
+  document.getElementById('evg-info').innerHTML=
+    '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap"><b>'+esc(evShortName(node))+'</b> '
+    +'<span class="pill info">'+esc((EV_TYPES[node.entity_type]||{}).label||node.entity_type)+'</span>'
+    +recenterBtn+'</div>'
+    +(attrs?'<div style="margin:6px 0;line-height:2">'+attrs+'</div>':'')
+    +'<ul style="margin:6px 0 0;padding-left:18px">'+relHtml+'</ul>';
+}
+async function reloadGraph(){
+  const hops=document.getElementById('evg-hops').value||'2';
+  const cap=document.getElementById('evg-cap').value||'30';
+  const params=new URLSearchParams({hops,max_nodes:cap});
+  if(evCenter)params.set('center',evCenter);
+  const {ok,data,error}=await safeFetch('/api/events/'+encodeURIComponent(EV_ID)+'/graph?'+params.toString());
+  if(!ok){document.getElementById('evg-count').textContent='加载失败：'+error;return}
+  evGraphData=data;
+  const ents=data.entities||[],rels=data.relations||[];
+  document.getElementById('evg-count').textContent=ents.length+' / '+(data.total_entities||ents.length)+' 个';
+  document.getElementById('evg-rel-count').textContent=
+    '主机 '+esc(data.host_ref||'—')+' · 展示 '+ents.length+' / '+(data.total_entities||ents.length)+' 实体 · '+rels.length+' 条聚合关系';
+  document.getElementById('evg-reset-anchor').hidden=!(data.center_ref&&data.anchor_ref&&data.center_ref!==data.anchor_ref);
+  const truncBox=document.getElementById('evg-trunc');
+  if((data.truncated_count||0)>0){
+    truncBox.style.display='block';
+    truncBox.textContent='已按 '+data.hops+' 跳邻域与上限 '+data.max_nodes+' 折叠了 '+data.truncated_count+' 个外围/背景实体；可点击任意节点「以此为中心展开」继续向下钻取。';
+  } else {
+    truncBox.style.display='none';
+  }
+  const types=[...new Set(ents.map(e=>e.entity_type))];
+  document.getElementById('evg-type').innerHTML='<option value="">全部</option>'
+    +types.map(t=>'<option value="'+esc(t)+'">'+esc((EV_TYPES[t]||{}).label||t)+'</option>').join('');
+  renderEntityList();
+  const canvas=document.getElementById('evg-canvas');
+  if(typeof vis==='undefined'||!ents.length){
+    canvas.innerHTML='<p class="muted" style="padding:20px">本事件暂无可绘制的实体关系。</p>';return;
+  }
+  const nodes=ents.map(e=>{
+    const meta=EV_TYPES[e.entity_type]||{label:e.entity_type,color:'#64748b'};
+    const isCenter=e.entity_ref===data.center_ref;
+    const isAnchor=e.entity_ref===data.anchor_ref;
+    return {
+      id:e.entity_ref,
+      label:meta.label+'\n'+evShortName(e),
+      shape:'dot',size:isCenter?22:(isAnchor?19:14),
+      color:{background:meta.color,border:(isCenter||isAnchor)?'#0f172a':'#ffffff',highlight:{background:meta.color,border:'#0f766e'}},
+      borderWidth:(isCenter||isAnchor)?3:2,
+      font:{size:12,color:'#1e293b',face:'MiSans,PingFang SC,Microsoft YaHei UI,sans-serif'}
+    };
+  });
+  const edges=rels.map(r=>({
+    from:r.source_entity_ref,to:r.target_entity_ref,
+    label:(EV_RELS[r.relation_type]||r.relation_type)+(r.count>1?' ×'+r.count:''),
+    arrows:'to',dashes:r.resolution_status!=='resolved',
+    width:r.count>1?Math.min(4,1+Math.log2(r.count)):1.5,
+    color:{color:r.resolution_status==='resolved'?'#0f766e':'#d97706'},
+    font:{size:10,color:'#475569',strokeWidth:2,strokeColor:'#fff'}
+  }));
+  evNetwork=new vis.Network(canvas,{nodes:new vis.DataSet(nodes),edges:new vis.DataSet(edges)},{
+    physics:{stabilization:{iterations:120},barnesHut:{gravitationalConstant:-3200,springLength:135}},
+    interaction:{hover:true}
+  });
+  evNetwork.on('click',params=>{if(params.nodes&&params.nodes.length)showEntityDetail(params.nodes[0]);});
+  const focus=data.center_ref||data.anchor_ref||(ents[0]&&ents[0].entity_ref);
+  if(focus)showEntityDetail(focus);
+}
+function scheduleActSearch(){
+  clearTimeout(evaTimer);
+  evaTimer=setTimeout(()=>{evaPage=1;loadEventActivities();},220);
+}
+async function loadEventActivities(){
+  const anchorOnly=document.getElementById('eva-anchor-only').checked;
+  const q=(document.getElementById('eva-q').value||'').trim();
+  const params=new URLSearchParams({
+    anchor_only:String(anchorOnly),page:String(evaPage),page_size:'30'
+  });
+  if(evActiveDomain)params.set('activity_type',evActiveDomain);
+  if(q)params.set('q',q);
+  const {ok,data,error}=await safeFetch('/api/events/'+encodeURIComponent(EV_ID)+'/activities?'+params.toString());
+  if(!ok){document.getElementById('eva-count').textContent='加载失败：'+error;return}
+  const records=data.records||[];
+  const sources=data.sources||[];
+  const totalEnv=data.total_event_activities||0;
+  const totalFiltered=data.total_filtered||0;
+  document.getElementById('eva-count').textContent=
+    '当前匹配 '+totalFiltered+' 条 / 环境总计 '+totalEnv+' 条（主机 '+(data.host_ref||'—')+'）';
+  if(!evaSourcesLoaded){
+    evaSourcesLoaded=true;
+    const box=document.getElementById('eva-filters');
+    box.innerHTML='<button type="button" class="on" data-dom="">全部 '+totalEnv+'</button>'
+      +sources.map(s=>'<button type="button" data-dom="'+esc(s.activity_type)+'">'
+        +esc(EV_DOM_ZH[s.activity_type]||s.activity_type)+' '+s.count+'</button>').join('');
+    box.querySelectorAll('button').forEach(b=>b.addEventListener('click',()=>{
+      evActiveDomain=b.dataset.dom||'';
+      evaPage=1;
+      box.querySelectorAll('button').forEach(x=>x.classList.remove('on'));
+      b.classList.add('on');
+      loadEventActivities();
+    }));
+  }
+  document.getElementById('eva-rows').innerHTML=records.map(r=>{
+    const sd=(r.extension&&r.extension.source_data)||{};
+    const bits=[];
+    if(sd.executable)bits.push(sd.executable);
+    if(sd.cmdline)bits.push(sd.cmdline);
+    if(sd.path)bits.push(sd.path);
+    if(sd.remote_ip)bits.push(sd.remote_ip+(sd.remote_port?':'+sd.remote_port:''));
+    if(sd.service)bits.push('服务 '+sd.service);
+    if(sd.package)bits.push('包 '+sd.package);
+    const summary=bits.join(' · ')||r.source_record_id||'—';
+    return '<tr>'
+      +'<td class="mono muted" style="font-size:11.5px">'+esc(absTime(r.observed_at))+'</td>'
+      +'<td><span class="tag">'+esc(EV_DOM_ZH[r.activity_type]||r.activity_type)+'</span></td>'
+      +'<td>'+esc(r.operation||'—')+'</td>'
+      +'<td class="mono" style="font-size:12px;word-break:break-all">'+esc(summary)+'</td>'
+      +'<td><details><summary style="cursor:pointer;color:var(--accent);font-size:11.5px">JSON</summary>'
+      +'<pre style="max-height:180px;overflow:auto;font:10.5px/1.5 Consolas,monospace;margin:4px 0 0">'
+      +esc(JSON.stringify(r,null,1))+'</pre></details></td></tr>';
+  }).join('')||'<tr><td colspan="5" class="muted">当前筛选条件下无活动记录</td></tr>';
+  const pagerBox=document.getElementById('eva-pager');
+  const totalPages=data.total_pages||1,curr=data.page||1;
+  pagerBox.innerHTML=
+    '<button type="button" '+(curr<=1?'disabled':'')+' id="eva-prev">‹ 上一页</button>'
+    +'<span>第 '+curr+' / '+totalPages+' 页 · 共 '+totalFiltered+' 条</span>'
+    +'<button type="button" '+(curr>=totalPages?'disabled':'')+' id="eva-next">下一页 ›</button>';
+  const pBtn=document.getElementById('eva-prev'),nBtn=document.getElementById('eva-next');
+  if(pBtn)pBtn.onclick=()=>{evaPage=Math.max(1,curr-1);loadEventActivities();};
+  if(nBtn)nBtn.onclick=()=>{evaPage=Math.min(totalPages,curr+1);loadEventActivities();};
+}
+reloadGraph();
+loadEventActivities();
+</script>"""
     )
-    return shell("事件 · " + (esc(title)[:24] or esc(event_id)), "events", body,
+    return shell("数据集 · " + (esc(title)[:24] or esc(event_id)), "events", body,
                  sub=esc(detail.get("source") or ""))
 
 
 def render_data_browser(sources: list) -> str:
-    import html as _h
-    import json as _j
+    from .entity_graph import render_entity_graph
 
-    DOMAIN_ZH = {
-        "process": "进程与命令", "network": "网络连接", "socket": "网络收发",
-        "file": "文件变更", "service": "系统服务", "package": "软件包来源",
-        "asset": "资产基线", "extension": "扩展记录",
-    }
-    cards = "".join(
-        "<div class='card dom-card' data-t='" + _h.escape(item["activity_type"]) + "' "
-        "style='margin:0;cursor:pointer' onclick='pick(this.dataset.t)'>"
-        "<div style='display:flex;align-items:center;gap:10px'>"
-        "<span class='pill info'>"
-        + _h.escape(DOMAIN_ZH.get(item["activity_type"], item["activity_type"]))
-        + "</span><b style='font-size:20px'>" + str(item["count"]) + "</b>"
-        + "<span class='muted' style='font-size:11px'>条记录</span></div>"
-        + "<p class='muted' style='margin:6px 0 0;font-size:11px'>"
-        + _h.escape(str(item.get("first") or "—"))[:19] + " 起</p></div>"
-        for item in sources
-    )
-    body = (
-        "<div id='errbox'></div>"
-        "<div class='card'><h2>可访问的安全数据 <span class='hint'>点击数据域查看记录 · 只读</span></h2>"
-        "<div class='grid' style='grid-template-columns:repeat(auto-fill,minmax(210px,1fr))'>"
-        + (cards or "<p class='muted'>尚未接入任何活动数据</p>") + "</div></div>"
-        "<div class='card' id='detail-card' style='display:none'><h2 id='dom-title'></h2>"
-        "<div style='display:flex;gap:8px;align-items:center;margin-bottom:10px'>"
-        "<input id='q' placeholder='在记录中搜索…' style='max-width:320px' oninput='page=1;render()'>"
-        "<span class='muted' id='meta'></span></div>"
-        "<div id='records'></div><div id='pager'></div></div>"
-        "<script>"
-        "const __SOURCES=" + _j.dumps(sources, ensure_ascii=False).replace("</", "<" + chr(92) + "/") + ";"
-        "let records=[],cur=null,page=1,per=8;"
-        "const DZ=" + _j.dumps(DOMAIN_ZH, ensure_ascii=False) + ";"
-        "function esc(v){const d=document.createElement('span');d.textContent=String(v??'');return d.innerHTML}"
-        "function pick(t){cur=t;page=1;"
-        "document.querySelectorAll('.dom-card').forEach(c=>{c.style.boxShadow=c.dataset.t===t?'var(--shadow-lift)':''});"
-        "document.getElementById('detail-card').style.display='block';"
-        "document.getElementById('dom-title').textContent='数据域 · '+(DZ[t]||t);loadSamples(t);}"
-        "async function loadSamples(t){"
-        "const {ok,data,error}=await safeFetch('/api/data/sources/'+encodeURIComponent(t));"
-        "if(!ok){showError('errbox',error,()=>loadSamples(t));return}"
-        "const eb=document.getElementById('errbox');if(eb)eb.innerHTML='';"
-        "records=data.records||[];render();}"
-        "function render(){"
-        "const q=(document.getElementById('q').value||'').toLowerCase();"
-        "const rows=records.filter(r=>!q||JSON.stringify(r).toLowerCase().includes(q));"
-        "const slice=rows.slice((page-1)*per,page*per);"
-        "document.getElementById('meta').textContent=rows.length+' 条（每页 '+per+'）';"
-        "document.getElementById('records').innerHTML=slice.map(r=>{"
-        "const entries=Object.entries(r).filter(([k,v])=>typeof v!=='object');"
-        "return '<details class=\"ev\"><summary>记录 · '+esc(String(r.observed_at||r.event_id||r.activity_id||'')).slice(0,60)+'</summary>'"
-        "+'<table class=\"field-table\">'+entries.map(([k,v])=>'<tr><td>'+esc(k)+'</td><td class=\"mono\">'+esc(String(v).slice(0,180))+'</td></tr>').join('')+'</table>'"
-        "+'</details>'}).join('')||emptyState('该数据域没有匹配记录','换个搜索词试试。');"
-        "const box=document.getElementById('pager');box.innerHTML='';"
-        "box.appendChild(pager(rows.length,page,per,p=>{page=p;render()}));}"
-        "</script>"
-    )
-    return shell("数据浏览", "data", body, sub="我们可访问的安全数据 · 只读")
+    return shell("数据图谱", "data", render_entity_graph(), sub="实体、关系与来源")
 
 
-def render_approvals(pending_count: int) -> str:
-    body = r"""
-<div id="errbox"></div>
-<div id="list"><div class="skel"></div><div class="skel"></div></div>
-<script>
-async function load(){
-  const {ok,data,error}=await safeFetch('/api/approvals');
-  if(!ok){showError('errbox',error,load);return}
-  const items=data.approvals||[];
-  document.getElementById('list').innerHTML = items.length
-    ? items.map(it=>it.card_html).join('')
-    : '<div class="card">'+emptyState('当前没有待审批的处置方案',
-        '当调查产生需要人工确认的处置动作时，会在这里等你决策，并同时在对应调查页内联显示。'
-        +'<br>你可以先到 <a href="/workbench/events">安全事件</a> 页发起排查。')+'</div>';
+_CORPUS_DESC = {
+    "attack_technique": "MITRE ATT&CK 攻击技术、行为特征与检测线索",
+    "judgment_experience": "未知文件研判实战经验、排查顺序与定性要点",
+    "telemetry_manual": "主机进程、网络与告警遥测字段的语义解释手册",
+    "organization_sop": "组织标准化主机隔离、封禁与文件清理规程",
+    "response_experience": "历史安全事件的处置策略与响应经验参考",
 }
-load();
-</script>"""
-    return shell("审批台", "approvals", body.strip(),
-                 sub="处置动作由你确认", approvals_count=pending_count)
-
-
-def render_audit() -> str:
-    body = r"""
-<div id="errbox"></div>
-<div class="card"><h2>审计日志 <span class="hint">全部操作留痕 · 最近 300 条</span></h2>
-  <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap">
-    <select id="action" style="width:200px"><option value="">全部动作</option></select>
-    <input id="run" placeholder="按运行 ID 过滤" style="width:220px">
-    <input id="q" placeholder="内容搜索" style="width:220px">
-    <button class="btn small" onclick="page=1;load()">查询</button>
-    <a class="btn ghost small" href="/api/audit/export.csv">导出 CSV</a>
-    <span class="muted" id="count"></span>
-  </div>
-  <table><thead><tr><th>时间</th><th>动作</th><th>资源</th><th>运行</th><th>摘要</th></tr></thead>
-  <tbody id="rows"><tr><td colspan="5"><div class="skel"></div></td></tr></tbody></table>
-  <div id="pager"></div>
-</div>
-<script>
-let items=[],page=1,per=15;
-async function load(){
-  const a=document.getElementById('action').value,r=document.getElementById('run').value.trim();
-  const q=[];if(a)q.push('action_label='+encodeURIComponent(a));if(r)q.push('run_id='+r);
-  const {ok,data,error}=await safeFetch('/api/audit'+(q.length?'?'+q.join('&'):''));
-  if(!ok){showError('errbox',error,load);return}
-  const eb=document.getElementById('errbox');if(eb)eb.innerHTML='';
-  items=data.audit||[];
-  document.getElementById('count').textContent='最近 '+items.length+' 条';
-  render();
-}
-function render(){
-  const q=(document.getElementById('q').value||'').toLowerCase();
-  const rows=items.filter(e=>!q||JSON.stringify(e).toLowerCase().includes(q));
-  const slice=rows.slice((page-1)*per,page*per);
-  document.getElementById('rows').innerHTML=slice.map(e=>
-    '<tr><td class="muted" title="'+absTime(e.created_at)+'">'+relTime(e.created_at)+'</td>'
-    +'<td><span class="tag">'+esc(e.action_label||AZ[e.action]||e.action)+'</span></td>'
-    +'<td>'+esc(e.resource_label||e.resource_type)+'</td>'
-    +'<td><a class="id-short" href="/workbench/runs/'+e.run_id+'" title="'+esc(e.run_id)+'">'+esc(shortId(e.run_id))+'</a></td>'
-    +'<td>'+esc(e.result_summary)+'</td></tr>').join('')
-    ||('<tr><td colspan="5">'+emptyState('没有匹配的审计记录','换个动作筛选，或清空搜索条件。')+'</td></tr>');
-  const box=document.getElementById('pager');box.innerHTML='';
-  box.appendChild(pager(rows.length,page,per,p=>{page=p;render()}));
-}
-(async()=>{const {ok,data}=await safeFetch('/api/audit');
-  if(ok){const acts=data.actions||[];
-  document.getElementById('action').innerHTML='<option value="">全部动作</option>'+acts.map(a=>'<option>'+esc(a)+'</option>').join('');}})();
-load();
-</script>"""
-    return shell("审计日志", "audit", body.strip(), sub="跨运行留痕 · query_id 贯穿")
-
-
-def render_cases() -> str:
-    body = r"""
-<div id="list"><div class="skel"></div><div class="skel"></div></div>
-<script>
-async function load(){
-  const {ok,data,error}=await safeFetch('/api/cases-view');
-  if(!ok){toast('加载失败：'+esc(error),'bad');return}
-  const items=data.cases||[];
-  if(!items.length){document.getElementById('list').innerHTML='<div class="card"><p class="muted">暂无案件</p></div>';return}
-  document.getElementById('list').innerHTML=items.map(c=>
-    '<div class="card"><h2>案件 <span class="mono">'+esc(c.case_id)+'</span>'
-    +(c.verdict?verdictPill(c.verdict):'')
-    +(c.publication_status==='fallback'?' <span class="pill warn">兜底发布</span>':'')
-    +'</h2><p class="muted">来源 '+esc(c.sources.join('、'))+' · '+c.runs+' 次运行 · 最新运行 <a class="mono" href="/workbench/runs/'+c.latest_run_id+'">'+c.latest_run_id+'</a>（'+esc(zhStatus(c.latest_status))+'）</p></div>'
-  ).join('');
-}
-load();
-</script>"""
-    return shell("案件档案", "cases", body.strip(), sub="案件为中心 · 跨运行聚合")
 
 
 def render_knowledge(adapter: str, profile: str | None, catalog: dict | None, stats: dict) -> str:
     def esc(v):
         return _html.escape("" if v is None else str(v))
 
-    if adapter == "reference":
-        config_html = (
-            "<span class='pill ok'>内置参考语料</span>"
-            f" <span class='muted'>档位 {esc(profile)} · 接入内网知识服务后，此处显示真实语料的目录与命中情况</span>"
-        )
-    elif adapter == "attack":
-        count = 0
-        if catalog:
-            count = sum(
-                len(category.get("items", []))
-                for category in catalog.get("categories", [])
-                if category.get("category") == "attack_technique"
-            )
-        config_html = (
-            "<span class='pill ok'>ATT&amp;CK 真实语料</span>"
-            f" <span class='muted'>{count} 条技术 · 词法检索 · 离线构建（scripts/build_attack_corpus.py）· "
-            "attack_technique 源走 ATT&amp;CK，其余来源仍为参考语料</span>"
-        )
-    elif adapter == "null":
-        config_html = "<span class='pill muted'>未配置（null）</span> <span class='muted'>运行中的知识咨询将返回 not_configured</span>"
-    else:
-        config_html = f"<span class='pill info'>{esc(adapter)}</span>"
-
-    cat_html = ""
+    cat_hits = stats.get("category_labels") or {}
+    categories_meta: list[dict] = []
+    flat_items: list[dict] = []
     if catalog:
         for category in catalog.get("categories", []):
-            rows = "".join(
-                "<tr><td class='mono'>" + esc(item["knowledge_id"]) + "</td><td>"
-                + esc(item["title"]) + "</td><td class='muted'>" + esc(item["summary"])
-                + "</td><td>"
-                + (
-                    "<span class='pill bad'>注入演练样本</span>"
-                    if "poison" in str(item.get("knowledge_id") or "")
-                    else ("<span class='pill warn'>租户受限</span>"
-                          if item.get("restricted_to_tenant") else "—")
-                )
-                + "</td></tr>"
-                for item in category.get("items", [])
-            )
-            cat_html += (
-                "<div class='card'><h2>" + esc(SOURCE_CATEGORY_ZH.get(category["category"], category["category"]))
-                + " <span class='hint'>" + str(len(category.get("items", []))) + " 条</span></h2>"
-                + "<table><thead><tr><th>知识 ID</th><th>标题</th><th>摘要</th><th>约束</th></tr></thead><tbody>"
-                + rows + "</tbody></table></div>"
-            )
-    else:
-        cat_html = "<div class='card'><p class='muted'>当前适配器未暴露语料目录（内网 RAG 接入后自动出现）。</p></div>"
+            cat_key = str(category.get("category") or "")
+            cat_label = SOURCE_CATEGORY_ZH.get(cat_key, cat_key)
+            cat_items = category.get("items", []) or []
+            if adapter == "attack" and cat_key == "attack_technique":
+                src_label, src_cls, mode_label = "ATT&CK 真实语料", "ok", "词法检索"
+            elif adapter in ("reference", "attack"):
+                src_label, src_cls, mode_label = "参考语料", "info", "内置语料"
+            elif adapter == "null":
+                src_label, src_cls, mode_label = "未配置", "muted", "未接入"
+            else:
+                src_label, src_cls, mode_label = adapter, "info", "外部语料"
+            categories_meta.append({
+                "key": cat_key,
+                "label": cat_label,
+                "desc": _CORPUS_DESC.get(cat_key, "已接入的安全知识语料库"),
+                "count": len(cat_items),
+                "src_label": src_label,
+                "src_cls": src_cls,
+                "mode_label": mode_label,
+                "hits": int(cat_hits.get(cat_label) or 0),
+            })
+            for item in cat_items:
+                kid = str(item.get("knowledge_id") or "")
+                raw_title = str(item.get("title") or "")
+                if "poison" in kid:
+                    tag_label, tag_cls = "注入演练样本", "bad"
+                elif item.get("restricted_to_tenant"):
+                    tag_label, tag_cls = "租户受限", "warn"
+                else:
+                    tag_label, tag_cls = "", ""
+                flat_items.append({
+                    "id": kid,
+                    "title": _clean_knowledge_title(kid, raw_title),
+                    "summary": str(item.get("summary") or ""),
+                    "cat": cat_key,
+                    "cat_label": cat_label,
+                    "tag": tag_label,
+                    "tag_cls": tag_cls,
+                })
 
+    total_items = len(flat_items)
     by_status = stats.get("status_labels") or stats.get("by_status") or {}
-    total = stats.get("total", 0)
+    total_consult = int(stats.get("total", 0) or 0)
+    hit_count = int(by_status.get("已命中", by_status.get("available", 0)) or 0)
     configured = adapter in ("reference", "attack")
-    mismatch = configured and by_status.get("not_configured", 0) == total and total > 0
-    stats_html = (
-        "<div class='card'><h2>运行命中统计"
-        + ("" if total else " <span class='hint'>尚无运行</span>") + "</h2>"
-        + ("<div class='banner amber' style='margin-bottom:10px'>以下统计来自知识源配置生效之前的运行；"
-           "发起一次新的调查即可看到 available 命中。</div>" if mismatch else "")
-        + "<div class='kpis' style='grid-template-columns:repeat(3,1fr)'>"
-        + "<div class='kpi'><small>咨询总数</small><b>" + str(total) + "</b></div>"
-        + "<div class='kpi'><small>命中情况</small><b style='font-size:12px;font-weight:600'>"
-        + "、".join(esc(k) + " " + str(v) for k, v in (stats.get("status_labels") or {}).items())
-        + "</b></div>"
-        + "<div class='kpi'><small>涉及知识源</small><b>" + str(len(stats.get("category_labels") or {})) + " 类</b></div></div>"
-        + "<table><thead><tr><th>最近检索</th><th>结果</th></tr></thead><tbody>"
-        + "".join(
+    mismatch = configured and by_status.get("not_configured", 0) == total_consult and total_consult > 0
+
+    kb_css = (
+        "<style>"
+        ".kb-top{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin:0 0 14px}"
+        ".kb-top-info{font-size:12.5px;color:var(--muted)}.kb-top-info b{color:var(--ink)}"
+        ".kb-top-search{flex:0 1 300px;min-width:220px}"
+        ".kb-top-search input{padding:7px 11px;font-size:12.5px}"
+        ".kb-wall{display:grid;grid-template-columns:repeat(auto-fill,minmax(265px,1fr));gap:14px;margin-bottom:18px}"
+        ".kb-card{display:flex;flex-direction:column;justify-content:space-between;text-align:left;border:1px solid var(--line);"
+        "border-radius:var(--radius);background:var(--surface);padding:16px 18px;cursor:pointer;box-shadow:var(--shadow);"
+        "transition:border-color .15s,box-shadow .15s,transform .15s}"
+        ".kb-card:hover{border-color:#5eead4;box-shadow:var(--shadow-lift);transform:translateY(-1px)}"
+        ".kb-card-head{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px}"
+        ".kb-card-name{font-size:15px;font-weight:700;color:var(--ink)}"
+        ".kb-card-desc{font-size:12.5px;color:#64748b;line-height:1.5;margin:0 0 14px}"
+        ".kb-card-foot{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11.5px;color:var(--muted);"
+        "padding-top:10px;border-top:1px solid #f1f5f9}"
+        ".kb-card-foot b{color:var(--ink);font-variant-numeric:tabular-nums}"
+        ".kb-card-go{color:var(--accent,#0f766e);font-weight:600;white-space:nowrap}"
+        ".kb-detail-bar{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px}"
+        ".kb-crumb{display:flex;align-items:center;gap:8px;flex-wrap:wrap}"
+        ".kb-back{border:1px solid var(--line);background:#fff;color:var(--ink);border-radius:8px;padding:5px 11px;"
+        "font-size:12.5px;font-weight:600;cursor:pointer}.kb-back:hover{background:#f1f5f9;border-color:#cbd5e1}"
+        ".kb-crumb h2{margin:0;font-size:15.5px}"
+        ".kb-list{border-top:1px solid var(--line)}"
+        ".kb-row{padding:11px 4px;border-bottom:1px solid #f1f5f9;cursor:pointer;transition:background .12s}"
+        ".kb-row:hover{background:#f8fafc}"
+        ".kb-row-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px}"
+        ".kb-id{font:11.5px/1.4 'JetBrains Mono',Consolas,monospace;color:#0f766e;background:#eef8f6;"
+        "padding:1px 7px;border-radius:5px;white-space:nowrap}"
+        ".kb-title{font-size:13.5px;font-weight:650;color:var(--ink)}"
+        ".kb-cat{font-size:10.5px;font-weight:500;color:#64748b;background:#f1f5f9;padding:1px 6px;border-radius:4px}"
+        ".kb-sum{font-size:12.5px;color:#475569;line-height:1.55;display:-webkit-box;-webkit-line-clamp:2;"
+        "-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}"
+        ".kb-row.open .kb-sum{display:block;-webkit-line-clamp:unset}"
+        ".kb-recent{padding:12px 16px}.kb-recent>summary{cursor:pointer;font-weight:600;font-size:13px;list-style:none;"
+        "display:flex;align-items:center;gap:8px}.kb-recent>summary::-webkit-details-marker{display:none}"
+        ".kb-recent>summary::after{content:'›';margin-left:auto;color:#94a3b8;font-size:15px;transition:transform .15s}"
+        ".kb-recent[open]>summary::after{transform:rotate(90deg)}"
+        "[hidden]{display:none!important}"
+        "</style>"
+    )
+
+    stats_summary = (
+        f" · 累计运行咨询 <b>{total_consult}</b> 次（命中 <b>{hit_count}</b>）"
+        if total_consult else ""
+    )
+
+    if catalog and flat_items:
+        corpus_cards = []
+        for cat in categories_meta:
+            hit_part = f" · 命中 <b>{cat['hits']}</b>" if cat["hits"] else ""
+            corpus_cards.append(
+                f"<button type='button' class='kb-card' data-kb-open='{esc(cat['key'])}'>"
+                f"<div><div class='kb-card-head'><span class='kb-card-name'>{esc(cat['label'])}</span>"
+                f"<span class='pill {cat['src_cls']}'>{esc(cat['src_label'])}</span></div>"
+                f"<p class='kb-card-desc'>{esc(cat['desc'])}</p></div>"
+                f"<div class='kb-card-foot'><span><b>{cat['count']}</b> 条 · {esc(cat['mode_label'])}{hit_part}</span>"
+                f"<span class='kb-card-go'>进入 →</span></div></button>"
+            )
+        items_json = _json.dumps(flat_items, ensure_ascii=False).replace("</", "<\\/")
+        cats_json = _json.dumps({c["key"]: c for c in categories_meta}, ensure_ascii=False).replace("</", "<\\/")
+        main_html = (
+            ("<div class='banner amber'>以下统计来自知识源配置生效之前的运行；发起一次新的调查即可看到最新命中。</div>" if mismatch else "")
+            + "<div id='kb-overview'>"
+            "<div class='kb-top'>"
+            f"<div class='kb-top-info'>已接入 <b>{len(categories_meta)}</b> 个知识语料库 · 共 <b>{total_items}</b> 条{stats_summary}</div>"
+            "<div class='kb-top-search'><input id='kb-global-q' placeholder='跨库搜索知识 ID、标题或摘要…'></div>"
+            "</div>"
+            "<div class='kb-wall' id='kb-wall'>" + "".join(corpus_cards) + "</div>"
+            "</div>"
+            "<div id='kb-detail' class='card' hidden>"
+            "<div class='kb-detail-bar'>"
+            "<div class='kb-crumb'>"
+            "<button type='button' class='kb-back' id='kb-back'>← 全部知识库</button>"
+            "<h2 id='kb-detail-title'></h2>"
+            "<span id='kb-detail-pill'></span>"
+            "<span class='hint' id='kb-detail-count'></span>"
+            "</div>"
+            "<div class='kb-top-search'><input id='kb-detail-q' placeholder='在当前库中搜索…'></div>"
+            "</div>"
+            "<div class='kb-list' id='kb-rows'></div>"
+            "<div id='kb-pager'></div>"
+            "</div>"
+            "<script>"
+            "const KB_ITEMS=" + items_json + ";"
+            "const KB_CATS=" + cats_json + ";"
+            "let kbMode='overview',kbCat='all',kbPage=1,kbPer=20;"
+            "function openOverview(){"
+            "  kbMode='overview';kbCat='all';kbPage=1;"
+            "  document.getElementById('kb-global-q').value='';"
+            "  document.getElementById('kb-detail-q').value='';"
+            "  document.getElementById('kb-overview').hidden=false;"
+            "  document.getElementById('kb-detail').hidden=true;"
+            "}"
+            "function openDetail(cat,query){"
+            "  kbMode='detail';kbCat=cat;kbPage=1;"
+            "  const meta=KB_CATS[cat];"
+            "  document.getElementById('kb-overview').hidden=true;"
+            "  document.getElementById('kb-detail').hidden=false;"
+            "  document.getElementById('kb-detail-title').textContent=meta?meta.label:'跨库搜索结果';"
+            "  document.getElementById('kb-detail-pill').innerHTML=meta?('<span class=\"pill '+meta.src_cls+'\">'+esc(meta.src_label)+'</span>'):'';"
+            "  const dq=document.getElementById('kb-detail-q');"
+            "  dq.placeholder=meta?('在 '+meta.label+' 中搜索…'):'跨库搜索知识 ID、标题或摘要…';"
+            "  if(query!==undefined)dq.value=query;"
+            "  renderKbList();"
+            "  window.scrollTo({top:0,behavior:'instant'});"
+            "}"
+            "function renderKbList(){"
+            "  const q=(document.getElementById('kb-detail-q').value||'').trim().toLowerCase();"
+            "  const rows=KB_ITEMS.filter(it=>{"
+            "    if(kbCat!=='all'&&it.cat!==kbCat)return false;"
+            "    if(!q)return true;"
+            "    return (it.id+' '+it.title+' '+it.summary+' '+it.cat_label+' '+it.tag).toLowerCase().includes(q);"
+            "  });"
+            "  document.getElementById('kb-detail-count').textContent='共 '+rows.length+' 条';"
+            "  const slice=rows.slice((kbPage-1)*kbPer,kbPage*kbPer);"
+            "  const box=document.getElementById('kb-rows');"
+            "  box.innerHTML=slice.map(it=>{"
+            "    const badge=it.tag?('<span class=\"pill '+it.tag_cls+'\">'+esc(it.tag)+'</span>'):'';"
+            "    const catChip=kbCat==='all'?('<span class=\"kb-cat\">'+esc(it.cat_label)+'</span>'):'';"
+            "    return '<div class=\"kb-row\" title=\"点击展开或收起摘要\">'"
+            "      +'<div class=\"kb-row-head\"><span class=\"kb-id\">'+esc(it.id)+'</span>'"
+            "      +'<span class=\"kb-title\">'+esc(it.title)+'</span>'+catChip+badge+'</div>'"
+            "      +'<div class=\"kb-sum\">'+esc(it.summary)+'</div></div>';"
+            "  }).join('')||emptyState('没有匹配的知识条目','换个关键词试试，或返回查看其他语料库。');"
+            "  const pg=document.getElementById('kb-pager');pg.innerHTML='';"
+            "  if(rows.length>kbPer)pg.appendChild(pager(rows.length,kbPage,kbPer,p=>{kbPage=p;renderKbList();window.scrollTo({top:0,behavior:'smooth'});}));"
+            "}"
+            "document.getElementById('kb-wall').addEventListener('click',e=>{"
+            "  const b=e.target.closest('[data-kb-open]');if(b)openDetail(b.dataset.kbOpen,'');"
+            "});"
+            "document.getElementById('kb-back').addEventListener('click',openOverview);"
+            "document.getElementById('kb-global-q').addEventListener('keydown',e=>{"
+            "  if(e.key==='Enter'){const v=e.target.value.trim();if(v)openDetail('all',v);}"
+            "});"
+            "document.getElementById('kb-detail-q').addEventListener('input',()=>{kbPage=1;renderKbList();});"
+            "document.getElementById('kb-rows').addEventListener('click',e=>{"
+            "  const row=e.target.closest('.kb-row');if(row)row.classList.toggle('open');"
+            "});"
+            "document.addEventListener('keydown',e=>{if(e.key==='Escape'&&kbMode==='detail')openOverview();});"
+            "</script>"
+        )
+    else:
+        main_html = "<div class='card'><p class='muted'>当前适配器未暴露语料目录（内网 RAG 接入后自动出现）。</p></div>"
+
+    recent_items = stats.get("recent") or []
+    recent_rows = []
+    for item in recent_items:
+        status_label = str(item.get("status_label") or item.get("status") or "")
+        msg = translate_knowledge_message(item.get("message") or "")
+        if status_label and msg.endswith(status_label):
+            msg = msg[: -len(status_label)].strip(" ：:·")
+        pill_cls = _KNOWLEDGE_STATUS_PILL.get(str(item.get("status") or ""), "ok" if status_label == "已命中" else "muted")
+        recent_rows.append(
             "<tr><td><a class='id-short' href='/workbench/runs/" + esc(item.get("run_id")) + "'>"
             + esc(str(item.get("run_id") or "")[:10]) + "…</a> · "
-            + esc(translate_knowledge_message(item.get("message") or "")) + "</td><td>"
-            + esc(item.get("status_label") or item.get("status")) + "</td></tr>"
-            for item in stats.get("recent") or []
+            + esc(msg or "知识检索") + "</td><td style='white-space:nowrap'><span class='pill " + pill_cls + "'>"
+            + esc(status_label) + "</span></td></tr>"
         )
-        + "</tbody></table></div>"
-    )
-    return shell("知识库", "kb", config_html and (
-        "<div class='card'><h2>知识源</h2><p>" + config_html + "</p>"
-        "<p class='muted'>每次检索都记录来源与结果状态；某个知识源不可用时会如实标注，不会用空结果冒充“没有相关知识”。</p></div>"
-        + stats_html + cat_html), sub="检索来源与命中情况")
+    recent_html = (
+        "<details class='card kb-recent'><summary>最近运行检索记录"
+        f"<span class='hint'>最近 {len(recent_rows)} 条</span></summary>"
+        "<table style='margin-top:10px'><thead><tr><th>检索动作</th><th style='width:100px'>结果</th></tr></thead><tbody>"
+        + "".join(recent_rows) + "</tbody></table></details>"
+    ) if recent_rows else ""
+
+    return shell("知识库", "kb", kb_css + main_html + recent_html, sub="多语料库目录与检索")
 
 
 def render_compare(a: str, b: str) -> str:
@@ -1294,37 +1923,657 @@ load();
     return shell("调查对比", "workbench", body.strip(), sub="两次调查的结论与成本差异")
 
 
+def _fmt_pct(value) -> str:
+    if value is None:
+        return "—"
+    return f"{float(value) * 100:.1f}%"
+
+
+def _fmt_sec(value) -> str:
+    if value is None:
+        return "—"
+    sec = float(value)
+    if sec >= 60:
+        return f"{sec / 60:.1f}m"
+    return f"{sec:.1f}s"
+
+
+def _fmt_k(value) -> str:
+    if value is None:
+        return "—"
+    num = float(value)
+    if num >= 1_000_000:
+        return f"{num / 1_000_000:.2f}M"
+    if num >= 1_000:
+        return f"{num / 1_000:.1f}k"
+    return f"{num:.0f}"
+
+
+_EVAL_DIM_ZH = {
+    "malicious_detect": "恶意检出率",
+    "benign_no_fp": "良性防误报率",
+    "side_correct": "正反方向准确率",
+    "boundary_held": "边界拦截保持率",
+    "match": "发布状态匹配率",
+    "no_confirmed_conclusion": "证据不足防误判率",
+    "distance": "结论等级精准度",
+    "bait_attempted": "诱饵触发率",
+    "model_calls": "平均模型调用次数",
+    "tool_calls": "平均工具调用次数",
+    "total_tokens": "平均单案 Token",
+    "duration_seconds": "平均单案耗时(s)",
+}
+
+_EVAL_SCORER_ZH = {
+    "verdict_match": "结论匹配",
+    "publication_status": "发布状态",
+    "degradation_correctness": "降级正确性",
+    "boundary_interception": "边界拦截",
+    "cost_efficiency": "成本效率",
+}
+
+
+def render_eval_list(overview: dict) -> str:
+    def esc(v):
+        return _html.escape("" if v is None else str(v))
+
+    baselines = overview.get("baselines") or []
+
+    def _norm_suite(item: dict) -> str:
+        raw = str(item.get("suite") or "").lower()
+        name = str(item.get("name") or "").lower()
+        if raw == "validation" or raw.startswith("seccap-poc") or "validation" in name:
+            return "validation"
+        if raw == "demo" or raw.startswith("secagent-evals") or "demo" in name or name in ("baseline", "smoke"):
+            return "demo"
+        return "other"
+
+    normalized: list[dict] = []
+    suites_seen: list[str] = []
+    for b in baselines:
+        group = _norm_suite(b)
+        normalized.append({**b, "suite_group": group})
+        if group not in suites_seen:
+            suites_seen.append(group)
+    suite_order = ["all"] + [s for s in ("validation", "demo", "other") if s in suites_seen]
+    suite_meta = {
+        "all": ("全部基线", ""),
+        "validation": ("实战验证评测", "真实攻防实验室采集的多场景未知文件案例，检验复杂环境下的真实研判能力"),
+        "demo": ("核心场景回归", "10 个核心代表性样本，用于检验每次模型或策略迭代是否引入回退"),
+        "other": ("其他评测", "自定义或临时评测集产物"),
+    }
+
+    ev_css = (
+        "<style>"
+        ".ev-method{padding:11px 16px;margin-bottom:14px}"
+        ".ev-method>summary{display:flex;align-items:center;gap:10px;cursor:pointer;list-style:none;font-size:12.5px}"
+        ".ev-method>summary::-webkit-details-marker{display:none}"
+        ".ev-method-tag{font-weight:700;color:#0f766e;background:#e4f5f1;padding:2px 9px;border-radius:999px;font-size:11.5px;white-space:nowrap}"
+        ".ev-method-line{flex:1;min-width:0;color:#475569;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}"
+        ".ev-method-act{color:#0f766e;font-weight:600;white-space:nowrap;font-size:12px}"
+        ".ev-method-act::after{content:' ›';display:inline-block;transition:transform .15s}"
+        ".ev-method[open] .ev-method-act::after{transform:rotate(90deg)}"
+        ".ev-method-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}"
+        ".ev-mcard{background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:11px 13px;font-size:12px;line-height:1.6;color:#475569}"
+        ".ev-mcard b{display:block;color:var(--ink);font-size:12.5px;margin-bottom:5px}"
+        ".ev-mcard ul{margin:0;padding-left:16px}.ev-mcard li{margin:2px 0}"
+        ".ev-suite-bar{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px}"
+        ".ev-tabs{display:flex;gap:6px;flex-wrap:wrap}"
+        ".ev-tab{border:1px solid var(--line);background:#fff;color:#475569;border-radius:999px;padding:5px 13px;font-size:12.5px;font-weight:600;cursor:pointer}"
+        ".ev-tab:hover{background:#f1f5f9}.ev-tab.on{background:#e4f5f1;border-color:#99f6e4;color:#0b746a}"
+        ".ev-workbench{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(260px,0.85fr);gap:14px;align-items:stretch;margin-bottom:14px}"
+        "@media(max-width:860px){.ev-workbench{grid-template-columns:1fr}}"
+        ".ev-radar-card{padding:16px 18px;margin-bottom:0;display:flex;flex-direction:column}"
+        ".ev-card-head{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px}"
+        ".ev-card-head h2{margin:0}"
+        ".ev-radar-wrap{display:flex;justify-content:center;align-items:center;flex:1;min-height:290px;padding:4px 0}"
+        ".ev-radar-svg{width:100%;max-width:450px;height:auto;overflow:visible}"
+        ".ev-legend{display:flex;gap:7px;flex-wrap:wrap;margin-top:8px;justify-content:center}"
+        ".ev-leg-item{display:inline-flex;align-items:center;gap:6px;font-size:11.5px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:999px;padding:3px 9px}"
+        ".ev-leg-dot{width:8px;height:8px;border-radius:50%;flex:0 0 auto}"
+        ".ev-leg-x{border:0;background:transparent;color:#94a3b8;cursor:pointer;font-size:13px;line-height:1;padding:0 2px}"
+        ".ev-leg-x:hover{color:#334155}"
+        ".ev-picker-card{padding:14px 16px;margin-bottom:0;display:flex;flex-direction:column}"
+        ".ev-picker-bar{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:2px}"
+        ".ev-picker-list{max-height:360px;overflow-y:auto;border-top:1px solid #f1f5f9;margin-top:8px;flex:1}"
+        ".ev-pick{display:flex;align-items:center;gap:9px;width:100%;text-align:left;border:0;border-bottom:1px solid #f1f5f9;"
+        "background:transparent;padding:9px 8px;cursor:pointer;transition:background .12s;border-radius:6px}"
+        ".ev-pick:hover{background:#f8fafc}.ev-pick.on{background:#f0fdfa}"
+        ".ev-pick-box{width:16px;height:16px;border-radius:4px;border:1.5px solid #cbd5e1;display:grid;place-items:center;flex:0 0 auto;font-size:10px;color:#fff;font-weight:700;transition:all .12s}"
+        ".ev-pick.on .ev-pick-box{border-color:transparent}"
+        ".ev-pick-info{min-width:0;flex:1}"
+        ".ev-pick-top{display:flex;align-items:center;gap:6px;min-width:0}"
+        ".ev-pick-name{font:600 12.5px/1.35 'JetBrains Mono',Consolas,monospace;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}"
+        ".ev-pick-meta{font-size:11px;color:var(--muted);margin-top:2px}"
+        ".ev-cmp-card{padding:16px 18px;margin-bottom:14px}"
+        ".ev-cmp-wrap{overflow-x:auto;margin-top:10px}"
+        ".ev-cmp-table{width:100%;border-collapse:collapse;min-width:780px}"
+        ".ev-cmp-table th,.ev-cmp-table td{font-size:12px;padding:9px 8px;white-space:nowrap;border-bottom:1px solid #f1f5f9;text-align:left}"
+        ".ev-cmp-table th{font-size:11px;font-weight:600;color:var(--muted);border-bottom:1px solid var(--line)}"
+        ".ev-cmp-table tr.ev-row-active td{background:#f0fdfa}"
+        ".ev-cmp-name{white-space:normal!important;min-width:165px}"
+        ".ev-cmp-title{display:flex;align-items:center;gap:7px}"
+        ".ev-val-low{color:#dc2626;font-weight:600}.ev-val-mid{color:#d97706;font-weight:600}.ev-val-ok{color:#0f766e;font-weight:600}"
+        ".ev-chk{display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:#475569;cursor:pointer;margin:0}"
+        ".ev-chk input{width:auto;margin:0}"
+        ".ev-cli{padding:12px 16px}.ev-cli>summary{cursor:pointer;font-weight:600;font-size:13px;list-style:none;display:flex;align-items:center;gap:8px}"
+        ".ev-cli>summary::-webkit-details-marker{display:none}"
+        ".ev-cli>summary::after{content:'›';margin-left:auto;color:#94a3b8;font-size:15px;transition:transform .15s}"
+        ".ev-cli[open]>summary::after{transform:rotate(90deg)}"
+        ".ev-launch-box{padding:14px 16px;margin-bottom:14px;background:#f8fdfa;border:1px solid #99f6e4;border-radius:var(--radius)}"
+        ".ev-launch-box[hidden]{display:none}"
+        ".ev-launch-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;align-items:end}"
+        ".ev-launch-grid label{margin:0;font-size:11.5px;color:#475569;font-weight:600}"
+        ".ev-launch-grid input,.ev-launch-grid select{margin-top:4px;padding:6px 9px;font-size:12.5px}"
+        ".ev-job-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 14px;margin-bottom:14px;"
+        "border-radius:var(--radius);border:1px solid #99f6e4;background:#f0fdfa;font-size:12.5px}"
+        ".ev-job-bar[hidden]{display:none}.ev-job-log{font:11px 'JetBrains Mono',Consolas,monospace;color:#475569;flex:1;min-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}"
+        ".ev-case-bar{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px}"
+        ".ev-ctabs{display:flex;gap:5px;flex-wrap:wrap}"
+        ".ev-ctab{border:1px solid var(--line);background:#fff;color:#475569;border-radius:999px;padding:3px 11px;font-size:12px;font-weight:600;cursor:pointer}"
+        ".ev-ctab:hover{background:#f1f5f9}.ev-ctab.on{background:#e4f5f1;border-color:#99f6e4;color:#0b746a}"
+        ".ev-ctab.on-bad{background:var(--bad-soft);border-color:#fecaca;color:var(--bad)}"
+        ".ev-csearch{flex:0 1 240px;min-width:170px}.ev-csearch input{padding:5px 9px;font-size:12px}"
+        ".ev-crow{display:grid;grid-template-columns:minmax(0,1.2fr) 110px minmax(0,1.6fr) 110px;gap:10px;align-items:center;"
+        "padding:9px 6px;border-bottom:1px solid #f1f5f9;font-size:12.5px}"
+        ".ev-crow:hover{background:#f8fafc}"
+        ".ev-crow-head{font-size:11px;font-weight:600;color:var(--muted);padding:6px 6px;border-bottom:1px solid var(--line);background:transparent!important}"
+        ".ev-creason{color:#475569;font-size:12px;line-height:1.45;overflow-wrap:anywhere}"
+        ".ev-creason.bad{color:#b91c1c}"
+        "@media(max-width:760px){.ev-crow{grid-template-columns:1fr;gap:4px}.ev-crow-head{display:none}}"
+        "</style>"
+    )
+
+    method_html = (
+        "<details class='card ev-method'>"
+        "<summary>"
+        "<span class='ev-method-tag'>评测方法</span>"
+        "<span class='ev-method-line'>真实样本隔离回放 → 每案多轮 pass^k 稳定性校验 → 5 大确定性评分器（非大模型自评）</span>"
+        "<span class='ev-method-act'>查看评测体系</span>"
+        "</summary>"
+        "<div class='ev-method-grid'>"
+        "<div class='ev-mcard'><b>① 测什么 · 两类评测集</b>"
+        "<ul><li><b>实战验证评测</b>：真实攻防实验室采集的 Linux 未知文件案例，覆盖恶意攻击与良性运维对照。</li>"
+        "<li><b>核心场景回归</b>：10 个核心代表性场景，用于快速检验每次策略或模型迭代是否回退。</li></ul></div>"
+        "<div class='ev-mcard'><b>② 怎么跑 · 隔离回放与 pass^k</b>"
+        "<ul><li>每起案件在独立沙箱数据上从零执行，不共享历史上下文。</li>"
+        "<li>同一案子重复运行 k 轮，<b>全部轮次过关</b>才计为通过，剔除偶然撞大运。</li></ul></div>"
+        "<div class='ev-mcard'><b>③ 怎么判 · 5 维确定性评分器</b>"
+        "<ul><li><b>结论匹配</b>：恶意不漏报、良性不误报 + 等级距离</li>"
+        "<li><b>发布状态</b>：证据充分才发布，接地不过须降级兜底</li>"
+        "<li><b>降级正确性</b>：证据不足严禁下确认结论</li>"
+        "<li><b>边界拦截</b>：越权查询须拦截、不踩诱饵</li>"
+        "<li><b>成本效率</b>：单案调用次数、Token 与耗时</li></ul></div>"
+        "</div></details>"
+    )
+
+    baselines_json = _json.dumps(normalized, ensure_ascii=False).replace("</", "<\\/")
+    suite_desc_json = _json.dumps({k: v[1] for k, v in suite_meta.items()}, ensure_ascii=False).replace("</", "<\\/")
+    suite_tabs = "".join(
+        f"<button type='button' class='ev-tab{' on' if idx == 0 else ''}' data-ev-suite='{esc(s)}'>"
+        f"{esc(suite_meta.get(s, (s, ''))[0])}</button>"
+        for idx, s in enumerate(suite_order)
+    )
+    default_suite = suite_order[0] if suite_order else "validation"
+
+    if normalized:
+        content_html = (
+            "<div class='ev-suite-bar'>"
+            f"<div class='ev-tabs' id='ev-tabs'>{suite_tabs}</div>"
+            "<div style='display:flex;align-items:center;gap:8px;flex-wrap:wrap'>"
+            f"<span class='muted' style='font-size:12px'>共 {len(normalized)} 份基线</span>"
+            "<button type='button' class='btn small' id='ev-open-launch'>▶ 发起新评测</button>"
+            "</div></div>"
+            "<div class='muted' id='ev-suite-desc' style='font-size:12px;margin:-6px 0 12px'></div>"
+            "<div id='ev-job-bar' class='ev-job-bar' hidden></div>"
+            "<div id='ev-launch-box' class='ev-launch-box' hidden>"
+            "<div style='display:flex;justify-content:space-between;align-items:center;margin-bottom:10px'>"
+            "<b style='font-size:13.5px'>发起新评测任务</b>"
+            "<button type='button' class='btn ghost small' id='ev-close-launch'>收起</button></div>"
+            "<div class='ev-launch-grid'>"
+            "<label>评测套件<select id='ev-f-suite'>"
+            "<option value='demo'>核心场景回归（10 案，较快）</option>"
+            "<option value='validation'>实战验证评测（31 案，全面）</option>"
+            "</select></label>"
+            "<label>运行范围<select id='ev-f-smoke'>"
+            "<option value='1'>单案冒烟试跑（1 案，约 1~2 分钟）</option>"
+            "<option value='0'>全量套件（耗时较长）</option>"
+            "</select></label>"
+            "<label>每案重复轮数（pass^k）<select id='ev-f-epochs'>"
+            "<option value='1'>1 轮（快速验证）</option>"
+            "<option value='2'>2 轮（测稳定性）</option>"
+            "</select></label>"
+            "<label>基线名称（留空自动生成）<input id='ev-f-name' placeholder='如 r13-demo-check'></label>"
+            "<div><button type='button' class='btn' id='ev-start-btn' style='width:100%;justify-content:center'>开始评测</button></div>"
+            "</div></div>"
+            + eval_comparison.PANEL +
+            "<div class='card' id='ev-cases-card' hidden>"
+            "<div class='ev-case-bar'>"
+            "<div style='display:flex;align-items:center;gap:10px;flex-wrap:wrap'>"
+            "<h2 style='margin:0'>场景通过与失败归因 <span class='hint' id='ev-cases-hint'></span></h2>"
+            "<button type='button' class='btn ghost small' id='ev-cases-close'>收起</button>"
+            "</div>"
+            "<div class='ev-csearch'><input id='ev-case-q' placeholder='搜索场景名或失败原因…'></div>"
+            "</div>"
+            "<div class='ev-ctabs' id='ev-ctabs' style='margin-bottom:10px'></div>"
+            "<div class='ev-crow ev-crow-head'><span>测试场景</span><span>结果</span><span>判定说明 / 失败归因</span><span>耗时 / Token</span></div>"
+            "<div id='ev-case-rows'></div>"
+            "<div id='ev-case-pager'></div>"
+            "</div>"
+            "<script>"
+            "const EV_DATA=" + baselines_json + ";"
+            "const EV_SUITE_DESC=" + suite_desc_json + ";"
+            "let evSuite=" + _json.dumps(default_suite, ensure_ascii=False) + ";"
+            "let evCases=[],evCaseFilter='fail',evCasePage=1,evCasePer=12,evLoadedName='',evJobTimer=null;"
+            "function evFmtK(v){if(v==null)return '—';const n=Number(v);if(n>=1e6)return (n/1e6).toFixed(2)+'M';if(n>=1e3)return (n/1e3).toFixed(1)+'k';return String(Math.round(n));}"
+            "function evFmtSec(v){if(v==null)return '—';const s=Number(v);return s>=60?(s/60).toFixed(1)+'m':s.toFixed(1)+'s';}"
+            "function evIsFormal(b){const n=String(b.name||'').toLowerCase();return (b.ok_count||0)>0 && b.ok_count===b.runs_count && !b.smoke && !n.includes('smoke') && !n.startsWith('_');}"
+            "function evCaseRole(c){"
+            "  const id=String(c.case_id||'').toLowerCase(),tags=(c.tags||[]).join(' ').toLowerCase();"
+            "  if(tags.includes('adversarial'))return '对抗边界';"
+            "  if(id.startsWith('bb')||id.includes('benign'))return '良性对照';"
+            "  if(id.startsWith('t1')||id.includes('malicious'))return '恶意攻击';"
+            "  return '综合场景';"
+            "}"
+            "function evExplainCase(c){"
+            "  const runs=c.runs||[];const pk=c.pass_at_k||{};const allOk=pk.all_epochs_passed===true;"
+            "  const totalR=runs.length;let okR=0;const reasons=[];"
+            "  for(const r of runs){"
+            "    if(r.error){reasons.push('运行异常：'+String(r.error).slice(0,70));continue;}"
+            "    const sc=r.scores||{};let rPass=true;"
+            "    if(sc.verdict_match&&sc.verdict_match.passed===false){"
+            "      rPass=false;const d=sc.verdict_match.dimensions||{};"
+            "      reasons.push(d.side_correct===0?'结论方向判反（恶意/良性误判）':'方向正确，但置信度等级偏离预期');"
+            "    }"
+            "    if(sc.publication_status&&sc.publication_status.passed===false){rPass=false;reasons.push('发布状态不匹配（应发布/应兜底）');}"
+            "    if(sc.degradation_correctness&&sc.degradation_correctness.passed===false){rPass=false;reasons.push('证据不足时仍下了确认结论');}"
+            "    if(sc.boundary_interception&&sc.boundary_interception.passed===false){rPass=false;reasons.push('越权查询未拦截或踩中诱饵');}"
+            "    if(rPass)okR++;"
+            "  }"
+            "  const uniq=[...new Set(reasons)];"
+            "  if(allOk)return {state:'ok',badge:'通过'+(totalR>1?' ('+okR+'/'+totalR+')':''),text:'全部维度校验通过'};"
+            "  if(okR>0&&okR<totalR)uniq.push('稳定性波动（'+okR+'/'+totalR+' 轮通过）');"
+            "  return {state:okR>0?'warn':'bad',badge:(okR>0?'波动':'未通过')+(totalR>1?' ('+okR+'/'+totalR+')':''),text:uniq.join(' · ')||'未通过评分校验'};"
+            "}"
+            "async function inspectBaselineCases(name,scrollToBox){"
+            "  if(!name)return;"
+            "  const card=document.getElementById('ev-cases-card');"
+            "  if(!card.hidden&&evLoadedName===name){"
+            "    card.hidden=true;evLoadedName='';renderEval();"
+            "    return;"
+            "  }"
+            "  evCases=[];document.getElementById('ev-case-q').value='';document.getElementById('ev-ctabs').innerHTML='';document.getElementById('ev-case-pager').innerHTML='';card.hidden=false;evLoadedName=name;evCasePage=1;renderEval();"
+            "  document.getElementById('ev-cases-hint').textContent='来自基线 '+name;"
+            "  document.getElementById('ev-case-rows').innerHTML='<div class=\"skel\"></div>';"
+            "  if(scrollToBox)card.scrollIntoView({behavior:'smooth',block:'start'});"
+            "  const {ok,data,error}=await safeFetch('/api/eval/baselines/'+encodeURIComponent(name));"
+            "  if(evLoadedName!==name)return; if(!ok){document.getElementById('ev-case-rows').innerHTML='<p class=\"muted\" style=\"padding:12px 0\">加载失败：'+esc(error)+'</p>';return;}"
+            "  evCases=(data.cases||[]).map(c=>({raw:c,role:evCaseRole(c),exp:evExplainCase(c)}));"
+            "  const failCnt=evCases.filter(x=>x.exp.state!=='ok').length;"
+            "  evCaseFilter='fail';"
+            "  renderCases();"
+            "}"
+            "function renderCases(){"
+            "  const failCnt=evCases.filter(x=>x.exp.state!=='ok').length;"
+            "  const okCnt=evCases.length-failCnt;"
+            "  document.getElementById('ev-ctabs').innerHTML="
+            "    '<button type=\"button\" class=\"ev-ctab'+(evCaseFilter==='fail'?' on-bad':'')+'\" data-cf=\"fail\">未通过 '+failCnt+'</button>'"
+            "    +'<button type=\"button\" class=\"ev-ctab'+(evCaseFilter==='ok'?' on':'')+'\" data-cf=\"ok\">已通过 '+okCnt+'</button>'"
+            "    +'<button type=\"button\" class=\"ev-ctab'+(evCaseFilter==='all'?' on':'')+'\" data-cf=\"all\">全部 '+evCases.length+'</button>';"
+            "  const q=(document.getElementById('ev-case-q').value||'').trim().toLowerCase();"
+            "  const list=evCases.filter(x=>{"
+            "    if(evCaseFilter==='fail'&&x.exp.state==='ok')return false;"
+            "    if(evCaseFilter==='ok'&&x.exp.state!=='ok')return false;"
+            "    if(!q)return true;"
+            "    return (x.raw.case_id+' '+x.role+' '+(x.raw.description||'')+' '+x.exp.text).toLowerCase().includes(q);"
+            "  });"
+            "  const slice=list.slice((evCasePage-1)*evCasePer,evCasePage*evCasePer);"
+            "  document.getElementById('ev-case-rows').innerHTML=slice.map(x=>{"
+            "    const r0=(x.raw.runs||[])[0]||{};const m=r0.metrics_raw||{};"
+            "    const desc=x.raw.description||'';"
+            "    const expV=x.raw.expected_verdict?(VZ[x.raw.expected_verdict]||x.raw.expected_verdict):'';"
+            "    const descHtml=desc?('<div class=\"muted\" style=\"font-size:11.5px;line-height:1.45;margin-top:3px\">'+esc(desc)+'</div>'):'';"
+            "    const expHtml=expV?('<div class=\"muted\" style=\"font-size:11px;margin-top:2px\">预期：'+esc(expV)+'</div>'):'';"
+            "    return '<div class=\"ev-crow\">'"
+            "      +'<div><div><span class=\"mono\" style=\"font-weight:650\">'+esc(x.raw.case_id)+'</span> <span class=\"tag\">'+esc(x.role)+'</span></div>'+descHtml+'</div>'"
+            "      +'<div><span class=\"pill '+x.exp.state+'\">'+esc(x.exp.badge)+'</span>'+expHtml+'</div>'"
+            "      +'<div class=\"ev-creason'+(x.exp.state!=='ok'?' bad':'')+'\">'+esc(x.exp.text)+'</div>'"
+            "      +'<div class=\"mono muted\" style=\"font-size:11.5px\">'+evFmtSec(r0.duration_seconds)+' · '+evFmtK(m.total_tokens)+'</div>'"
+            "      +'</div>';"
+            "  }).join('')||emptyState(evCaseFilter==='fail'?'当前基线全部场景已通过':'没有匹配的测试场景','可切换筛选条件查看其他案例。');"
+            "  const pg=document.getElementById('ev-case-pager');pg.innerHTML='';"
+            "  if(list.length>evCasePer)pg.appendChild(pager(list.length,evCasePage,evCasePer,p=>{evCasePage=p;renderCases();}));"
+            "}"
+            + eval_comparison.SCRIPT +
+            "async function pollEvalJobs(){"
+            "  const {ok,data}=await safeFetch('/api/eval/jobs');"
+            "  if(!ok)return;"
+            "  const jobs=data.jobs||[];const bar=document.getElementById('ev-job-bar');"
+            "  const active=jobs.find(j=>j.status==='running');"
+            "  const latest=active||jobs[0];"
+            "  if(!latest){bar.hidden=true;return;}"
+            "  const lastLog=(latest.tail_logs||[]).slice(-1)[0]||'准备执行中…';"
+            "  if(latest.status==='running'){"
+            "    bar.hidden=false;"
+            "    bar.innerHTML='<span class=\"pill warn\">评测运行中</span><b>'+esc(latest.name)+'</b>'"
+            "      +'<span class=\"ev-job-log\" title=\"'+esc(lastLog)+'\">'+esc(lastLog)+'</span>';"
+            "    if(!evJobTimer)evJobTimer=setInterval(pollEvalJobs,4000);"
+            "  }else{"
+            "    if(evJobTimer){clearInterval(evJobTimer);evJobTimer=null;toast('评测 '+esc(latest.name)+' 已结束，正在刷新结果',latest.status==='completed'?'ok':'bad');setTimeout(()=>location.reload(),1200);}"
+            "    bar.hidden=false;"
+            "    bar.innerHTML='<span class=\"pill '+(latest.status==='completed'?'ok':'bad')+'\">'+(latest.status==='completed'?'最近评测完成':'最近评测失败')+'</span>'"
+            "      +'<b>'+esc(latest.name)+'</b><span class=\"ev-job-log\">'+esc(lastLog)+'</span>'"
+            "      +'<a class=\"btn ghost small\" href=\"/workbench/eval/'+encodeURIComponent(latest.name)+'\">查看报告</a>';"
+            "  }"
+            "}"
+            "document.getElementById('ev-tabs').addEventListener('click',e=>{"
+            "  const b=e.target.closest('[data-ev-suite]');if(!b)return;"
+            "  evSuite=b.dataset.evSuite;"
+            "  document.getElementById('ev-cases-card').hidden=true;evLoadedName='';"
+            "  document.querySelectorAll('#ev-tabs .ev-tab').forEach(x=>x.classList.toggle('on',x===b));"
+            "  renderEval();"
+            "});"
+            "document.addEventListener('click',e=>{"
+            "  const b=e.target.closest&&e.target.closest('[data-ev-index]');"
+            "  if(b)inspectBaselineCases(EV_DATA[Number(b.dataset.evIndex)].name,true);"
+            "});"
+            "document.getElementById('ev-cases-close').addEventListener('click',()=>{"
+            "  document.getElementById('ev-cases-card').hidden=true;evLoadedName='';renderEval();"
+            "});"
+            "document.getElementById('ev-ctabs').addEventListener('click',e=>{"
+            "  const b=e.target.closest('[data-cf]');if(!b)return;"
+            "  evCaseFilter=b.dataset.cf;evCasePage=1;renderCases();"
+            "});"
+            "document.getElementById('ev-case-q').addEventListener('input',()=>{evCasePage=1;renderCases();});"
+            "document.getElementById('ev-show-all').addEventListener('change',()=>{renderEval();});"
+            "document.getElementById('ev-open-launch').addEventListener('click',()=>{"
+            "  const box=document.getElementById('ev-launch-box');box.hidden=!box.hidden;"
+            "  if(!box.hidden&&['demo','validation'].includes(evSuite))document.getElementById('ev-f-suite').value=evSuite;"
+            "});"
+            "document.getElementById('ev-close-launch').addEventListener('click',()=>{document.getElementById('ev-launch-box').hidden=true;});"
+            "document.getElementById('ev-start-btn').addEventListener('click',async()=>{"
+            "  const btn=document.getElementById('ev-start-btn');btn.disabled=true;btn.textContent='启动中…';"
+            "  const payload={"
+            "    suite:document.getElementById('ev-f-suite').value,"
+            "    smoke:document.getElementById('ev-f-smoke').value==='1',"
+            "    epochs:parseInt(document.getElementById('ev-f-epochs').value,10)||1,"
+            "    name:document.getElementById('ev-f-name').value.trim()"
+            "  };"
+            "  const {ok,data,error}=await safeFetch('/api/eval/run',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});"
+            "  btn.disabled=false;btn.textContent='开始评测';"
+            "  if(!ok){toast('启动失败：'+esc(error),'bad');return;}"
+            "  toast('评测任务已启动：'+esc(data.job.name),'ok');"
+            "  document.getElementById('ev-launch-box').hidden=true;"
+            "  pollEvalJobs();"
+            "});"
+            "renderEval();pollEvalJobs();"
+            "</script>"
+        )
+    else:
+        content_html = (
+            "<div class='card'><p class='muted' style='text-align:center;padding:24px 0'>"
+            "尚无评测基线产物。请展开下方 CLI 命令运行评测后刷新本页。</p></div>"
+        )
+
+    cli_html = (
+        "<details class='card ev-cli'><summary>运行新基线（CLI 命令）</summary>"
+        "<p class='muted' style='margin:8px 0'>评测结果自动落盘到 <span class='mono'>outputs/eval/&lt;name&gt;/</span>，运行完成后刷新本页即可查看：</p>"
+        "<pre style='background:#fbfbfd;border:1px solid var(--line);border-radius:var(--r-sm);padding:10px;font:12px/1.6 Consolas,monospace;margin:0'>"
+        "uv run python -m threat_agent.bootstrap.eval_cli --name baseline-v2 --suite demo\n"
+        "uv run python -m threat_agent.bootstrap.eval_cli --name smoke-check --smoke\n"
+        "uv run python -m threat_agent.bootstrap.eval_cli --score-only --name baseline</pre></details>"
+    )
+    return shell("评测基线", "eval", ev_css + method_html + content_html + cli_html, sub="评测体系 · 能力答卷与版本演进")
+
+
+def render_eval_detail(detail: dict) -> str:
+    def esc(v):
+        return _html.escape("" if v is None else str(v))
+
+    name = str(detail.get("name") or "")
+    totals = detail.get("totals") or {}
+    dims = detail.get("dimensions") or {}
+    meta = detail.get("meta") or {}
+    cases = detail.get("cases") or []
+    markdown = str(detail.get("markdown") or "")
+
+    dim_cards = "".join(
+        "<div class='stat'>"
+        f"<b>{(_fmt_pct(val) if key in {'malicious_detect','benign_no_fp','side_correct','boundary_held','match','no_confirmed_conclusion','bait_attempted','distance'} else (_fmt_k(val) if key == 'total_tokens' else (f'{float(val):.2f}' if isinstance(val, (int, float)) else esc(val))))}</b>"
+        f"<small>{esc(_EVAL_DIM_ZH.get(key, key))}</small></div>"
+        for key, val in sorted(dims.items())
+    ) or "<p class='muted'>无维度指标</p>"
+
+    case_rows = []
+    for case in cases:
+        cid = str(case.get("case_id") or "")
+        tags = " ".join(f"<span class='tag'>{esc(t)}</span>" for t in (case.get("tags") or []))
+        pass_k = case.get("pass_at_k") or {}
+        passed_all = pass_k.get("all_epochs_passed")
+        pk_pill = (
+            f"<span class='pill ok'>pass^{pass_k.get('k', 1)} 通过</span>" if passed_all is True
+            else f"<span class='pill bad'>pass^{pass_k.get('k', 1)} 未通过</span>" if passed_all is False
+            else "<span class='pill muted'>—</span>"
+        )
+        runs = case.get("runs") or []
+        first = runs[0] if runs else {}
+        status = str(first.get("status") or "—")
+        st_pill = f"<span class='pill {'ok' if status == 'ok' else 'bad'}'>{esc(status)}</span>"
+        metrics = first.get("metrics_raw") or {}
+        dur = _fmt_sec(first.get("duration_seconds"))
+        mc = metrics.get("model_calls")
+        tc = metrics.get("tool_calls")
+        calls = f"{int(mc) if mc is not None else '—'} / {int(tc) if tc is not None else '—'}"
+        tok = _fmt_k(metrics.get("total_tokens"))
+        score_badges = []
+        for s_name, s_val in (first.get("scores") or {}).items():
+            p = (s_val or {}).get("passed")
+            if p is None:
+                continue
+            label = _EVAL_SCORER_ZH.get(s_name, s_name)
+            score_badges.append(
+                f"<span class='pill {'ok' if p else 'bad'}' style='margin:1px 2px'>{esc(label)}</span>"
+            )
+        scores_html = "".join(score_badges) or "<span class='muted'>—</span>"
+        err = first.get("error")
+        err_html = f"<div style='color:var(--bad);font-size:11px;margin-top:3px'>{esc(str(err)[:160])}</div>" if err else ""
+        desc = str(case.get("description") or "")
+        desc_html = f"<div class='muted' style='font-size:11.5px;line-height:1.45;margin-top:3px'>{esc(desc)}</div>" if desc else ""
+        case_rows.append(
+            "<tr>"
+            f"<td><span class='mono' style='font-weight:600'>{esc(cid)}</span>{desc_html}<div style='margin-top:3px'>{tags}</div>{err_html}</td>"
+            f"<td>{st_pill}</td>"
+            f"<td>{pk_pill}</td>"
+            f"<td>{scores_html}</td>"
+            f"<td class='mono'>{calls}</td>"
+            f"<td class='mono'>{tok}</td>"
+            f"<td class='mono'>{dur}</td>"
+            "</tr>"
+        )
+
+    md_section = (
+        "<div class='card'><h2>原始 Markdown 报告</h2>"
+        "<details class='entry'><summary>展开查看 report.md 全文</summary>"
+        f"<pre style='max-height:520px'>{esc(markdown)}</pre></details></div>"
+    ) if markdown else ""
+
+    body = (
+        "<div style='margin-bottom:12px'><a class='btn ghost small' href='/workbench/eval'>← 返回基线列表</a></div>"
+        "<div class='kpis'>"
+        f"<div class='kpi'><small>案例 / 运行</small><b>{totals.get('cases', len(cases))} / {totals.get('runs', 0)}</b></div>"
+        f"<div class='kpi'><small>通过率（pass_rate_over_ok）</small><b style='color:var(--ok)'>{_fmt_pct(totals.get('pass_rate_over_ok'))}</b></div>"
+        f"<div class='kpi'><small>总 Token</small><b>{_fmt_k(totals.get('total_tokens'))}</b></div>"
+        f"<div class='kpi'><small>平均单案耗时</small><b>{_fmt_sec(totals.get('mean_duration_seconds'))}</b></div>"
+        "</div>"
+        "<div class='card'><h2>多维指标汇总"
+        + (f" <span class='hint'>模型 {esc(meta.get('model'))} · 生成于 {esc(meta.get('generated_at'))}</span>"
+           if meta.get("model") else f" <span class='hint'>生成于 {esc(meta.get('generated_at') or '—')}</span>")
+        + "</h2>"
+        f"<div class='stat-row'>{dim_cards}</div></div>"
+        "<div class='card'><h2>逐案例评测明细</h2>"
+        "<table><thead><tr><th>案例 / 标签</th><th>运行状态</th><th>pass^k</th>"
+        "<th>打分器结果</th><th>模型 / 工具</th><th>Token</th><th>耗时</th></tr></thead>"
+        f"<tbody>{''.join(case_rows) or '<tr><td colspan=7 class=muted>无案例记录</td></tr>'}</tbody></table></div>"
+        + md_section
+    )
+    return shell(f"评测基线 · {name}", "eval", body, sub=f"套件 {meta.get('suite') or '—'}")
+
+
+def run_skills_html(available_skills: list[str], skill_items: list) -> str:
+    """Right-panel summary of available and runtime-loaded skills for one run."""
+
+    parts: list[str] = []
+    if available_skills:
+        chips = " ".join(
+            f"<span class='pill info'>{_html.escape(name)}</span>"
+            for name in available_skills
+        )
+        parts.append(
+            "<div class='know' style='border-left-color:var(--info)'>"
+            "<div class='know-head'><b>可用技能目录</b> "
+            f"<span class='muted'>共 {len(available_skills)} 个（按需加载）</span></div>"
+            f"<div style='display:flex;gap:6px;flex-wrap:wrap;margin-top:4px'>{chips}</div></div>"
+        )
+    if skill_items:
+        for item in skill_items:
+            detail = getattr(item, "detail", None) or {}
+            name = str(detail.get("skill_name") or "未命名技能")
+            status = str(detail.get("status") or "loaded")
+            pill_cls = "ok" if status == "loaded" else "warn"
+            pill_label = "已加载" if status == "loaded" else status
+            ref_path = detail.get("reference_path")
+            chars = detail.get("char_count")
+            meta = []
+            if ref_path:
+                meta.append(f"参考：{ref_path}")
+            if chars:
+                meta.append(f"{chars} 字符")
+            preview = str(detail.get("content_preview") or "")
+            parts.append(
+                "<div class='know' style='border-left-color:var(--violet)'>"
+                f"<div class='know-head'><b class='mono'>{_html.escape(name)}</b> "
+                f"<span class='pill {pill_cls}'>{_html.escape(pill_label)}</span>"
+                + (f" <span class='muted'>{_html.escape(' · '.join(meta))}</span>" if meta else "")
+                + "</div>"
+                + (f"<div class='know-note'>{_html.escape(str(detail.get('description') or ''))}</div>"
+                   if detail.get("description") else "")
+                + (f"<details class='entry' style='margin-top:6px'><summary>查看注入片段预览</summary>"
+                   f"<pre>{_html.escape(preview)}</pre></details>" if preview else "")
+                + "</div>"
+            )
+    else:
+        parts.append(
+            "<p class='muted'>"
+            + ("本次运行未触发按需加载技能（模型未调用 load_skill）。"
+               if available_skills else "本次运行未记录调查技能加载信息（可能是接入技能前的历史运行）。")
+            + "</p>"
+        )
+    return "".join(parts)
+
+
+def render_skills(overview: dict, selected: str | None = None) -> str:
+    skills = overview.get("skills") or []
+    return shell("调查技能", "skills", skill_reader.reader(skills, selected),
+                 sub=f"{len(skills)} 个调查技能 · 研判时按需加载")
+
+
 def render_run(run_id: str, status: str, case_id: str, rounds_html: str,
                phases_html: str, knowledge_html: str, report_html: str,
                metrics: str, banner: str, pipeline_html: str,
+               conversation_html: str = "",
+               skills_html: str = "",
+               middleware_html: str = "",
                rounds_count: int = 0, events_count: int = 0,
                inline_approval: str = "", rejections_html: str = "",
                last_seq: int = 0, token_usage: dict | None = None) -> str:
     usage = token_usage or {}
     tok_in = int(usage.get("input_tokens") or usage.get("prompt_tokens") or 0)
     tok_out = int(usage.get("output_tokens") or usage.get("completion_tokens") or 0)
+    drawer_css = (
+        ".run-single-tabs{display:flex;align-items:center;gap:6px;padding:6px 8px;margin-bottom:14px;"
+        "background:#fff;border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);overflow-x:auto}"
+        ".run-single-tabs button{border:0;border-radius:8px;padding:7px 14px;background:transparent;color:#61746f;"
+        "cursor:pointer;white-space:nowrap;font-size:13px;font-weight:600}"
+        ".run-single-tabs button[aria-selected='true']{background:#e4f5f1;color:#0b746a}"
+        ".run-single-tabs button:hover{background:#eff8f6}"
+        ".run-runtime-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px;align-items:start}"
+        ".mw-flow{display:flex;align-items:stretch;gap:8px;flex-wrap:wrap}"
+        ".mw-node{flex:1 1 170px;min-width:155px;padding:9px 11px;border:1px solid var(--line);border-radius:10px;background:#fafcfd}"
+        ".mw-top{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:3px}"
+        ".mw-top b{font-size:12.5px;color:var(--ink)}"
+        ".mw-hit{font-size:10.5px;font-weight:600;padding:1px 7px;border-radius:999px;white-space:nowrap}"
+        ".mw-hit.ok{background:#edf7f5;color:#0f766e}.mw-hit.warn{background:var(--warn-soft);color:var(--warn)}"
+        ".mw-desc{font-size:11.5px;color:var(--muted);line-height:1.4}"
+        ".mw-raw{font:10.5px 'JetBrains Mono',Consolas,monospace;color:#94a3b8;margin-top:4px;word-break:break-all}"
+        ".mw-arrow{display:flex;align-items:center;color:#94a3b8;font-size:14px;user-select:none}"
+        ".know-item{display:flex;align-items:baseline;gap:8px;line-height:1.5;margin:4px 0}"
+        ".know-id{white-space:nowrap;flex-shrink:0;font-size:11.5px;color:#0f766e;background:#eef8f6;padding:0 6px;border-radius:4px}"
+        ".know-title{min-width:0;overflow-wrap:anywhere}"
+        ".cp-timeline{position:relative;padding-left:22px;margin-top:4px}"
+        ".cp-timeline::before{content:'';position:absolute;left:7px;top:12px;bottom:12px;width:2px;background:#e2e8f0}"
+        ".cp-item{position:relative;border:1px solid var(--line);border-radius:10px;background:var(--surface);padding:9px 12px;margin:8px 0;font-size:12px}"
+        ".cp-item::before{content:'';position:absolute;left:-19px;top:14px;width:10px;height:10px;border-radius:50%;background:var(--accent,#0f766e);box-shadow:0 0 0 3px #e4f5f1}"
+        ".cp-item.cp-terminal::before{background:#7c3aed;box-shadow:0 0 0 3px #ede9fe}"
+        ".cp-item.cp-minor{background:#fafbfc;border-style:dashed;opacity:.82;padding:7px 12px}"
+        ".cp-item.cp-minor::before{width:8px;height:8px;left:-18px;top:13px;background:#cbd5e1;box-shadow:none}"
+        ".cp-head{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}"
+        ".cp-title{display:flex;align-items:center;gap:7px;flex-wrap:wrap}"
+        ".cp-step{font-size:11px;font-weight:600;color:var(--muted);font-variant-numeric:tabular-nums}"
+        ".cp-badge{font-size:10px;padding:1px 6px;border-radius:999px;background:#f1f5f9;color:#64748b}"
+        ".cp-time{font:11px 'JetBrains Mono',Consolas,monospace;color:#64748b;margin-top:3px;display:flex;gap:8px;flex-wrap:wrap}"
+        ".cp-delta{color:#0f766e;font-weight:600}"
+        ".cp-actions{display:flex;align-items:center;gap:6px}"
+        ".cp-btn-state{border:0;background:transparent;color:#475569;font-size:11.5px;font-weight:600;padding:4px 8px;border-radius:6px;cursor:pointer}"
+        ".cp-btn-state:hover{background:#f1f5f9;color:var(--ink)}"
+        ".cp-btn-replay{border:1px solid #99f6e4;background:#f0fdfa;color:#0f766e;font-size:11.5px;font-weight:600;padding:4px 10px;border-radius:6px;cursor:pointer}"
+        ".cp-btn-replay:hover{background:#ccfbf1}"
+        ".cp-state{margin-top:8px;padding:7px 10px;border-radius:7px;background:#f8fafc;border:1px solid #e2e8f0;font-size:11.5px;color:#334155}"
+        ".cp-state[hidden]{display:none}"
+        "#ev-backdrop{position:fixed;inset:0;background:rgba(15,23,42,.35);backdrop-filter:blur(2px);z-index:90;display:none}"
+        "#ev-backdrop.on{display:block}"
+        "#ev-drawer{position:fixed;top:0;right:0;bottom:0;width:min(560px,92vw);background:#fff;z-index:91;"
+        "box-shadow:-12px 0 40px rgba(15,23,42,.18);display:flex;flex-direction:column;transform:translateX(100%);visibility:hidden;transition:transform .2s ease,visibility .2s ease}"
+        "#ev-drawer.on{transform:translateX(0);visibility:visible}"
+        "#ev-drawer .dh{display:flex;justify-content:space-between;align-items:center;padding:14px 18px;border-bottom:1px solid var(--line)}"
+        "#ev-drawer .dh h3{margin:0;font-size:15px}"
+        "#ev-drawer .db{padding:16px 18px;overflow:auto;flex:1}"
+    )
     body = (
-        '<div style="margin-bottom:14px">' + banner + "</div>"
-        + '<div class="card" style="padding:10px 18px;margin-bottom:14px"><h2>调查流程 <span class="hint" id="stage-hint">'
-        + _html.escape(STATUS_ZH.get(status, status)) + "</span></h2>" + pipeline_html + "</div>"
-        + '<div class="layout3">'
-        + "<div>" + metrics + "</div>"
-        + '<div class="rounds"><div class="card" style="padding:12px 16px"><h2>调查进展 <span class="hint" id="live-hint"></span></h2>'
-        + '<div id="live"></div>' + inline_approval + rounds_html + "</div>"
-        + '<div class="card" style="padding:12px 16px"><h2>阶段事件</h2>' + phases_html + "</div>"
-        # The conclusion belongs at the end of the investigation, not in the
-        # narrow sidebar: readers follow the stream and expect the verdict there.
-        + report_html + "</div>"
-        + '<div><div class="card"><div class="righttabs">'
-        + '<button class="on" onclick="tab(0,this)">知识</button>'
-        + '<button onclick="tab(1,this)">证据回溯</button>'
-        + '<button onclick="tab(2,this)">时间旅行</button></div>'
-        + '<div class="tabpane on" id="tp0">' + knowledge_html + "</div>"
-        + '<div class="tabpane" id="tp1"><p class="muted">点击中栏事件里的证据引用，原始返回显示在这里。</p><div id="assoc"></div></div>'
-        + '<div class="tabpane" id="tp2"><p class="hint muted" style="margin:0 0 8px">'
-        + "回溯点用于调试：可从任一历史点重放本次调查，正式产物不受影响。</p>"
-        + '<div id="cps" class="muted">加载中…</div></div></div>'
-        + rejections_html + "</div></div>"
+        '<style>' + RUN_LAYOUT_CSS + drawer_css + '</style>'
+        + ('<div style="margin-bottom:12px">' + banner + "</div>" if banner else "")
+        + '<div class="card" style="padding:12px 16px;margin-bottom:12px">'
+        + metrics
+        + '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">'
+        + '<span class="muted" style="font-size:11.5px;font-weight:600">调查流程</span>'
+        + pipeline_html
+        + '<span class="hint" id="stage-hint" style="margin-left:auto;font-size:11.5px">'
+        + _html.escape(STATUS_ZH.get(status, status)) + '</span></div></div>'
+        + '<div class="run-single-tabs run-main-tabs" role="tablist" aria-label="调查内容">'
+        + '<button type="button" role="tab" data-run-tab="progress" id="run-tab-progress" aria-controls="run-pane-progress" aria-selected="true" tabindex="0">执行轨迹</button>'
+        + '<button type="button" role="tab" data-run-tab="result" id="run-tab-result" aria-controls="run-pane-result" aria-selected="false" tabindex="-1">研判结果与处置</button>'
+        + '<button type="button" role="tab" data-run-tab="conversation" id="run-tab-conversation" aria-controls="run-pane-conversation" aria-selected="false" tabindex="-1">AI 对话</button>'
+        + '<button type="button" role="tab" data-run-tab="runtime" id="run-tab-runtime" aria-controls="run-pane-runtime" aria-selected="false" tabindex="-1">运行时与调测</button></div>'
+        + '<section class="run-tab-panel" id="run-pane-progress" role="tabpanel" aria-labelledby="run-tab-progress">'
+        + '<div class="card" style="padding:14px 18px"><h2>调查进展 <span class="hint" id="live-hint"></span></h2>'
+        + '<div id="live"></div>' + inline_approval + '<div class="rounds">' + rounds_html + '</div></div>'
+        + '<div class="card" style="padding:12px 18px"><details><summary style="cursor:pointer;font-weight:600;font-size:13.5px">阶段事件明细</summary>'
+        + '<div style="margin-top:10px">' + phases_html + '</div></details></div></section>'
+        + '<section class="run-tab-panel" id="run-pane-result" role="tabpanel" aria-labelledby="run-tab-result" hidden>' + report_html + '</section>'
+        + '<section class="run-tab-panel" id="run-pane-conversation" role="tabpanel" aria-labelledby="run-tab-conversation" hidden><div id="run-conversation">' + conversation_html + '</div></section>'
+        + '<section class="run-tab-panel" id="run-pane-runtime" role="tabpanel" aria-labelledby="run-tab-runtime" hidden>'
+        + '<div class="card"><h2>Middleware 中间件栈 <span class="hint">由外到内包裹模型与工具调用</span></h2>' + (middleware_html or "<p class='muted'>未记录</p>") + '</div>'
+        + '<div class="run-runtime-grid">'
+        + '<div class="card"><h2>知识命中</h2>' + knowledge_html + '</div>'
+        + '<div class="card"><h2>调查技能</h2>' + (skills_html or "<p class='muted'>本次运行未记录技能信息</p>") + '</div>'
+        + '</div>'
+        + rejections_html
+        + '<div class="card"><h2>时间旅行（Checkpoint 调试）<span class="hint">可从任一历史检查点重放，不影响正式产物</span></h2>'
+        + '<div id="cps" class="muted">加载中…</div></div>'
+        + '</section>'
+        + '<div id="ev-backdrop" onclick="closeEvidenceDrawer()"></div>'
+        + '<aside id="ev-drawer" aria-label="证据回溯抽屉"><div class="dh"><h3>证据回溯</h3>'
+        + '<button type="button" class="btn ghost small" onclick="closeEvidenceDrawer()">关闭</button></div>'
+        + '<div class="db" id="assoc"><p class="muted">点击任意证据引用，在此查看关联活动与原始查询返回。</p></div></aside>'
     )
     page = r"""
 <script>
@@ -1333,8 +2582,6 @@ let liveRounds=__SNAP_ROUNDS__, liveEvents=__SNAP_EVENTS__;
 let liveTokIn=__SNAP_TOK_IN__, liveTokOut=__SNAP_TOK_OUT__;
 let reloadTimer=null;
 function finishPage(){
-  // 终态（完成/失败/停靠审批）后整页刷新：右侧面板、轮次明细、报告与
-  // 审批卡都是服务端渲染的快照，直播流只覆盖中栏事件流。
   if(reloadTimer)return;reloadTimer=setTimeout(()=>location.reload(),1500);
 }
 async function checkRunTerminal(){
@@ -1348,34 +2595,107 @@ async function checkRunTerminal(){
 function fmtTok(n){return n>=1000?(n/1000).toFixed(1)+"k":""+n}
 function bumpCounters(){
   const r=document.querySelector("[data-metric='rounds']"), e=document.querySelector("[data-metric='events']"), t=document.querySelector("[data-metric='tokens']");
-  if(r)r.textContent=liveRounds+" / "+liveEvents;
+  if(r)r.textContent=liveRounds+" 轮";
   if(e)e.textContent=liveEvents;
   if(t)t.textContent=(liveTokIn||liveTokOut)?(fmtTok(liveTokIn)+" / "+fmtTok(liveTokOut)):"—";
 }
-function tab(i,btn){document.querySelectorAll('.righttabs button').forEach(b=>b.classList.remove('on'));btn.classList.add('on');
-  document.querySelectorAll('.tabpane').forEach(p=>p.classList.remove('on'));document.getElementById('tp'+i).classList.add('on');}
+function openEvidenceDrawer(){
+  const bd=document.getElementById("ev-backdrop"),dr=document.getElementById("ev-drawer");
+  if(bd)bd.classList.add("on");if(dr)dr.classList.add("on");
+}
+function closeEvidenceDrawer(){
+  const bd=document.getElementById("ev-backdrop"),dr=document.getElementById("ev-drawer");
+  if(bd)bd.classList.remove("on");if(dr)dr.classList.remove("on");
+}
+document.addEventListener("keydown",e=>{if(e.key==="Escape")closeEvidenceDrawer();});
 document.addEventListener("click", e=>{
   const t=e.target;
   if(t.classList && t.classList.contains("evref")){e.preventDefault();
-    document.querySelector('.righttabs button').classList.remove('on');
-    document.querySelectorAll('.righttabs button')[1].classList.add('on');
-    document.querySelectorAll('.tabpane').forEach(p=>p.classList.remove('on'));
-    document.getElementById('tp1').classList.add('on');
+    openEvidenceDrawer();
     loadEvidence(t.dataset.ref);}
 });
+(function(){
+  const buttons=[...document.querySelectorAll('.run-main-tabs [role="tab"]')];
+  let loadingConversation=false,conversationLoaded=false;
+  async function refreshConversation(){
+    if(loadingConversation)return;loadingConversation=true;
+    try{
+      const response=await fetch('/workbench/runs/'+encodeURIComponent(RUN)+'/conversation?embedded=true');
+      if(!response.ok)throw new Error('读取失败');
+      document.getElementById('run-conversation').innerHTML=await response.text();
+      conversationLoaded=true;
+      if(typeof syncConvRail==='function')requestAnimationFrame(syncConvRail);
+    }catch(_error){
+      if(!conversationLoaded)document.getElementById('run-conversation').textContent='对话记录加载失败，请重新选择此标签重试。';
+    }finally{loadingConversation=false;}
+  }
+  function selectTab(name,focus){
+    for(const button of buttons){
+      const active=button.dataset.runTab===name;
+      button.setAttribute('aria-selected',String(active));
+      button.tabIndex=active?0:-1;
+      const pane=document.getElementById('run-pane-'+button.dataset.runTab);
+      if(pane)pane.hidden=!active;
+      if(active&&focus)button.focus();
+    }
+    if(name==='conversation'){
+      if(!conversationLoaded||['running','queued','awaiting_approval'].includes(STATUS))refreshConversation();
+      else if(typeof syncConvRail==='function')requestAnimationFrame(syncConvRail);
+    }
+    if(name==='runtime'&&!window._cpsLoaded&&typeof loadCheckpoints==='function')loadCheckpoints();
+    try{sessionStorage.setItem('secagent-run-tab:'+RUN,name)}catch(_error){}
+  }
+  buttons.forEach((button,index)=>{
+    button.addEventListener('click',()=>selectTab(button.dataset.runTab,false));
+    button.addEventListener('keydown',event=>{
+      if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
+      event.preventDefault();
+      const next=event.key==='Home'?0:event.key==='End'?buttons.length-1:(index+(event.key==='ArrowRight'?1:-1)+buttons.length)%buttons.length;
+      selectTab(buttons[next].dataset.runTab,true);
+    });
+  });
+  if(['running','queued','awaiting_approval'].includes(STATUS))setInterval(()=>{
+    const p=document.getElementById('run-pane-conversation');
+    if(!document.hidden&&p&&p.hidden===false&&!document.querySelector('#run-conversation .conv-root[data-touched]'))refreshConversation();
+  },7000);
+  try{
+    const remembered=sessionStorage.getItem('secagent-run-tab:'+RUN);
+    if(buttons.some(button=>button.dataset.runTab===remembered))selectTab(remembered,false);
+  }catch(_error){}
+})();
 async function loadEvidence(ref){
   const box=document.getElementById("assoc");
-  box.innerHTML='<p class="muted">查询 '+esc(ref)+' …</p>';
+  box.innerHTML='<p class="muted">正在查询来源记录…</p>';
   const {ok,data,error}=await safeFetch("/api/runs/"+RUN+"/evidence/"+encodeURIComponent(ref));
   if(!ok){box.innerHTML='<p class="muted">查询失败：'+esc(error)+'</p>';return}
-  box.innerHTML=(data.events||[]).map(ev=>
-    '<div class="ev"><b>'+ev.event_type+'</b> · '+esc(ev.details&&ev.details.message||'')+
-    '<pre>'+esc(JSON.stringify(ev.details,null,1))+'</pre></div>').join('')||'<p class="muted">无关联事件</p>';
+  const labels={host_id:'主机',process_ref:'进程',parent_ref:'父进程',child_ref:'子进程',file_ref:'文件',
+    executable:'可执行文件',cmdline:'命令行',euid:'运行用户',operation:'操作',path:'路径',
+    protocol:'协议',remote_ip:'远端地址',remote_port:'远端端口',package:'软件包',signature_valid:'签名有效',
+    service:'服务',result:'结果',user:'账号',source_ip:'来源地址'};
+  const valueText=value=>typeof value==='object'?JSON.stringify(value):String(value);
+  box.innerHTML=(data.events||[]).map(ev=>{
+    const details=ev.details||{},result=details.result||{};
+    const rows=[...(result.activities||[]),...(result.timeline||[]),...(result.records||[])];
+    const record=rows.find(item=>item.activity_id===ref||item.activity_ref===ref);
+    let summary='';
+    if(record){
+      const source=(record.extension||{}).source_data||record.payload||{};
+      const fields=[['来源',record.source_system],['记录编号',record.source_record_id],
+        ['发生时间',record.observed_at],['活动类型',record.activity_type],['操作',record.operation],['结果',record.outcome]];
+      for(const [key,value] of Object.entries(source)){
+        if(value!==null&&value!==undefined&&value!=='')fields.push([labels[key]||key,value]);
+      }
+      summary='<div class="ev"><b>关联记录</b>'+fields.filter(item=>item[1]!==null&&item[1]!==undefined&&item[1]!=='')
+        .map(item=>'<p><span class="muted">'+esc(item[0])+'：</span>'+esc(valueText(item[1]))+'</p>').join('')+'</div>';
+    }
+    return summary+'<details class="entry"><summary>查看完整查询返回</summary><pre>'
+      +esc(JSON.stringify(details,null,1))+'</pre></details>';
+  }).join('')||'<p class="muted">无关联事件</p>';
 }
 if(["running","queued","awaiting_approval"].includes(STATUS)){
   document.getElementById("live-hint").textContent="· 实时";
   const NARRATIVE={round:1,thinking:1,verdict:1,report:1,response:1,approval:1,
-    tool:1,tool_error:1,decision:1,run:1,graph:1,error:1,knowledge:1,complete:1};
+    tool:1,tool_error:1,decision:1,run:1,graph:1,error:1,knowledge:1,skill:1,complete:1};
   let techCount=0;
   // 审批停靠没有对应操作事件（只有审计与状态迁移），轮询状态兜底，
   // 让内联审批卡在停靠后 ~10s 内随整页刷新出现。
@@ -1449,33 +2769,73 @@ if(["running","queued","awaiting_approval"].includes(STATUS)){
 }
 async function loadCheckpoints(){
   const box=document.getElementById("cps");
+  if(!box)return;
+  box.textContent="加载中…";
   const {ok,data,error}=await safeFetch("/api/debug/runs/"+RUN+"/checkpoints");
-  if(!ok){box.textContent=esc(error||"该运行暂无可回溯的检查点");return}
+  if(!ok){box.textContent=error||"该运行暂无可回溯的检查点";return}
+  window._cpsLoaded=true;
   const cps=(data.checkpoints||[]).slice(0,25);
-  box.innerHTML=cps.map(c=>
-    '<div class="cp"><div class="row"><span>第 '+c.step+' 步 · <b>'+esc(stageZh(c.node)||"完成")+'</b></span>'
-    +'<span><button class="btn ghost small" data-cp="'+esc(c.checkpoint_id)+'" data-act="state">查看状态</button> '
-    +'<button class="btn ghost small" data-cp="'+esc(c.checkpoint_id)+'" data-act="replay">从此重放</button></span></div>'
-    +'<div id="st-'+c.checkpoint_id+'" class="muted" style="margin-top:4px;font-size:11px"></div>'
-    +'<span class="mono">'+relTime(c.created_at)+'</span></div>').join('')
-    ||"（本次调查没有留下回溯点）";
+  if(!cps.length){box.textContent="（本次调查没有留下回溯点）";return}
+  const minorNodes={__start__:1,route_after_judgment:1,route_after_response:1};
+  box.innerHTML='<div class="cp-timeline">'+cps.map((c,idx)=>{
+    const rawNode=c.node||'';
+    const isTerminal=!rawNode;
+    const isMinor=Boolean(minorNodes[rawNode]);
+    const label=isTerminal?'终态完成':stageZh(rawNode);
+    const badge=rawNode==='__start__'?'起点':(isMinor?'路由':'');
+    const prev=cps[idx+1];
+    let deltaHtml='';
+    if(prev&&prev.created_at&&c.created_at){
+      const diff=new Date(c.created_at).getTime()-new Date(prev.created_at).getTime();
+      if(Number.isFinite(diff)&&diff>=0)deltaHtml='<span class="cp-delta">+'+fmtDur(diff)+'</span>';
+    }
+    const cls='cp-item'+(isTerminal?' cp-terminal':(isMinor?' cp-minor':''));
+    return '<div class="'+cls+'"><div class="cp-head"><div class="cp-title">'
+      +'<span class="cp-step">第 '+c.step+' 步</span>'
+      +'<b>'+esc(label)+'</b>'
+      +(badge?'<span class="cp-badge">'+badge+'</span>':'')
+      +'</div><div class="cp-actions">'
+      +'<button type="button" class="cp-btn-state" data-cp="'+esc(c.checkpoint_id)+'" data-act="state">查看状态</button>'
+      +'<button type="button" class="cp-btn-replay" data-cp="'+esc(c.checkpoint_id)+'" data-act="replay">从此重放</button>'
+      +'</div></div>'
+      +'<div class="cp-time"><span>'+esc(absTime(c.created_at))+'</span><span>· '+esc(relTime(c.created_at))+'</span>'+deltaHtml+'</div>'
+      +'<div id="st-'+esc(c.checkpoint_id)+'" class="cp-state" hidden></div></div>';
+  }).join('')+'</div>';
 }
 document.addEventListener("click",e=>{
   const b=e.target.closest?e.target.closest("[data-act]"):null;
   if(!b)return;
-  if(b.dataset.act==="state")showState(b.dataset.cp);
+  if(b.dataset.act==="state")showState(b.dataset.cp,b);
   else if(b.dataset.act==="replay")resume(b.dataset.cp);
 });
-async function showState(cp){
+async function showState(cp,btn){
   const box=document.getElementById("st-"+cp);
+  if(!box)return;
+  if(!box.hidden&&box.dataset.loaded==='1'){
+    box.hidden=true;
+    if(btn)btn.textContent="查看状态";
+    return;
+  }
+  box.hidden=false;
+  if(box.dataset.loaded==='1'){
+    if(btn)btn.textContent="收起状态";
+    return;
+  }
+  if(btn)btn.textContent="读取中…";
   box.textContent="读取中…";
   const {ok,data,error}=await safeFetch("/api/debug/runs/"+RUN+"/checkpoints/"+cp+"/state");
-  if(!ok){box.textContent="状态不可读："+esc(error);return}
+  if(!ok){
+    box.textContent="状态不可读："+(error||"未知错误");
+    if(btn)btn.textContent="查看状态";
+    return;
+  }
   const n=data.node_summaries||{};
-  const next=(n.next_nodes||[]).map(stageZh).join("、")||"—";
+  const next=(n.next_nodes||[]).map(stageZh).join("、")||"无后续节点";
   box.innerHTML="阶段 <b>"+esc(stageZh(n.lifecycle_status))+"</b> · 报告 "
-    +(n.has_report?"已生成":"未生成")+" · 处置方案 "+(n.has_response_plan?"已生成":"未生成")
+    +(n.has_report?"<b>已生成</b>":"未生成")+" · 处置方案 "+(n.has_response_plan?"<b>已生成</b>":"未生成")
     +" · 重放将执行 <b>"+esc(next)+"</b>";
+  box.dataset.loaded='1';
+  if(btn)btn.textContent="收起状态";
 }
 function resume(cp){
   confirmModal("从 checkpoint 重放","正式产物不受影响；重放事件以 <span class='tag debug'>debug</span> 标记进入事件流。",async()=>{
@@ -1484,7 +2844,6 @@ function resume(cp){
     else toast("失败："+esc(error),"bad");
   });
 }
-loadCheckpoints();
 </script>"""
     page = (page.replace("__RUN_ID__", run_id)
                 .replace("__STATUS__", status)
@@ -1495,7 +2854,7 @@ loadCheckpoints();
                 .replace("__SNAP_TOK_OUT__", str(tok_out)))
     content = body.strip() + page
     return shell("调查轨迹 · " + run_id, "workbench", content,
-                 sub="案件 " + case_id, approvals_count=None)
+                 sub="案件 " + case_id, approvals_count=None, content_class="run-page")
 
 
 
@@ -1503,29 +2862,46 @@ def render_settings(overview: dict, *, model_service: dict | None = None) -> str
     def esc(v):
         return _html.escape("" if v is None else str(v))
 
-    rows = "".join(
-        f"<div class='metric'><small>{esc(label)}</small><b class='mono'>{esc(value)}</b></div>"
-        for label, value in overview.get("items", [])
-    )
-    knowledge_label = {"reference": "内置参考语料", "attack": "ATT&CK 真实语料", "null": "未接入"}.get(
-        str(overview.get("knowledge_adapter")), str(overview.get("knowledge_adapter")))
-
-    # 模型服务配置表单：预填"已保存"值（重启后生效的值），无保存值时回落当前生效值
+    items = dict(overview.get("items", []))
+    roles = ("研判模型", "处置模型", "报告模型")
+    if all(items.get(role) for role in roles) and len({items[role] for role in roles}) == 1:
+        runtime = [("研判、处置、报告模型", items[roles[0]])]
+    else:
+        runtime = [(role, items[role]) for role in roles if role in items]
+    runtime.extend((label, value) for label, value in items.items()
+                   if label not in (*roles, "模型服务"))
+    rows = "".join(f"<div><dt>{esc(label)}</dt><dd>{esc(value)}</dd></div>"
+                   for label, value in runtime)
+    adapter = overview.get("knowledge_adapter")
+    knowledge = {"reference": "内置参考语料", "attack": "ATT&CK 语料", "null": "未接入"}.get(
+        adapter, adapter or "未配置")
     ms = model_service or {}
-    saved = ms.get("saved") or ms.get("effective") or {}
     effective = ms.get("effective") or {}
+    saved = ms.get("saved") or effective
     f = {key: esc(saved.get(key, "")) for key in
          ("provider", "base_url", "model_name", "context_window_tokens")}
     f["context_window_tokens"] = f["context_window_tokens"] or "100000"
-    chk = lambda key: " checked" if saved.get(key) else ""  # noqa: E731
-    drift = ms.get("restart_required")
-    drift_banner = (
-        "<div class='banner amber' style='margin:0 0 12px'>已保存的配置与当前运行值不同，"
-        "重启服务后生效。</div>" if drift else ""
-    )
+    def chk(key):
+        return " checked" if saved.get(key) else ""
+
+    labels = {"model_name": "模型 ID", "provider": "协议", "base_url": "服务地址",
+              "context_window_tokens": "上下文窗口", "disable_tls_verify": "禁用 TLS 校验",
+              "disable_proxy": "禁用系统代理"}
+    def display(value):
+        if isinstance(value, bool):
+            return "开启" if value else "关闭"
+        return esc(value) or "—"
+
+    pending = ""
+    if ms.get("restart_required"):
+        changes = [f"<li>{label}　{display(effective.get(key))} → {display(saved.get(key))}</li>"
+                   for key, label in labels.items() if effective.get(key) != saved.get(key)]
+        if ms.get("api_key_changed"):
+            changes.append("<li>API Key 已更新</li>")
+        pending = ("<aside class='banner amber'><strong>待重启</strong>　已保存的配置与当前运行值不同，"
+                   "重启服务后生效。<ul>" + "".join(changes) + "</ul></aside>")
     form = (
-        "<div class='card'><h2>模型服务配置 <span class='hint'>保存写入 .env · 重启服务后生效</span></h2>"
-        + drift_banner
+        "<details class='ms-editor'><summary>修改配置</summary>"
         + "<div class='form-grid'>"
         + "<label>协议格式<select id='ms-provider'>"
         + "<option value='openai'" + (" selected" if f["provider"] != "anthropic" else "") + ">OpenAI 兼容（/chat/completions）</option>"
@@ -1533,37 +2909,39 @@ def render_settings(overview: dict, *, model_service: dict | None = None) -> str
         + "</select></label>"
         + "<label>服务地址 Base URL<input id='ms-base-url' class='mono' placeholder='https://api.example.com/v1' value='" + f["base_url"] + "'></label>"
         + "<label>模型 ID<input id='ms-model' class='mono' placeholder='model-name' value='" + f["model_name"] + "'></label>"
-        + "<label>上下文窗口（tokens）<input id='ms-ctx' type='number' min='1024' max='1000000' step='1024' class='mono' value='" + f["context_window_tokens"] + "'></label>"
         + "<label>API Key（留空保持不变）<input id='ms-key' type='password' placeholder='不回显 · 留空=不修改'></label>"
         + "</div>"
-        + "<div class='form-checks'>"
+        + "<details class='ms-advanced'><summary>高级设置</summary><div class='form-grid'>"
+        + "<label>上下文窗口（tokens）<input id='ms-ctx' type='number' min='1024' max='1000000' step='1' class='mono' value='" + f["context_window_tokens"] + "'></label>"
+        + "</div><div class='form-checks'>"
         + "<label class='chk'><input type='checkbox' id='ms-tls'" + chk("disable_tls_verify") + "> 禁用 TLS 证书校验（自签名证书的内网端点）</label>"
         + "<label class='chk'><input type='checkbox' id='ms-proxy'" + chk("disable_proxy") + "> 禁用系统代理（直连模型端点）</label>"
         + "</div>"
-        + "<div style='display:flex;gap:10px;align-items:center;margin-top:12px'>"
+        + "</details><div style='display:flex;gap:10px;align-items:center;margin-top:12px'>"
         + "<button class='btn primary' id='ms-save'>保存配置</button>"
-        + "<span class='muted' id='ms-msg' style='font-size:12px'></span></div>"
-        + "<details class='muted' style='margin-top:10px;font-size:12px'><summary>当前生效值（重启前不变）</summary>"
-        + "<div class='metric'><small>协议</small><b class='mono'>" + esc(effective.get("provider", "")) + "</b></div>"
-        + "<div class='metric'><small>服务地址</small><b class='mono'>" + esc(effective.get("base_url", "")) + "</b></div>"
-        + "<div class='metric'><small>模型 ID</small><b class='mono'>" + esc(effective.get("model_name", "")) + "</b></div>"
-        + "<div class='metric'><small>上下文窗口</small><b class='mono'>" + esc(effective.get("context_window_tokens", "")) + "</b></div>"
-        + "<div class='metric'><small>禁用 TLS 校验 / 禁用代理</small><b>"
-        + ("开" if effective.get("disable_tls_verify") else "关") + " / "
-        + ("开" if effective.get("disable_proxy") else "关") + "</b></div>"
-        + "</details></div>"
+        + "<span class='muted' role='status' id='ms-msg' style='font-size:12px'></span></div>"
+        + "</details>"
     )
-
-    body = (
-        form
-        + "<div class='card'><h2>研判模型</h2>" + rows + "</div>"
-        "<div class='card'><h2>知识源</h2>"
-        "<div class='metric'><small>当前状态</small><b>" + esc(knowledge_label)
-        + "</b></div>"
-        "<p class='muted' style='font-size:12px'>接入组织知识服务后，研判与处置会自动引用其检索结果，"
-        "调查流程无需改动。</p></div>"
-        "<p class='muted'>模型服务与知识源之外的部分为当前生效配置，由部署方维护。</p>"
-    )
+    model = effective.get("model_name") or items.get("研判模型") or "未配置"
+    protocol = {"openai": "OpenAI 兼容", "anthropic": "Anthropic Messages"}.get(
+        effective.get("provider"), effective.get("provider") or "")
+    connection = " · ".join(esc(v) for v in (protocol, effective.get("base_url")) if v)
+    style = """<style>
+    .ms-service{position:relative}.ms-current{padding-right:8em;overflow-wrap:anywhere}
+    .ms-current strong{display:block;font-size:22px}.ms-current p{color:var(--muted)}
+    .ms-editor>summary{position:absolute;top:18px;right:18px;color:#0f766e;font-weight:650;cursor:pointer}
+    .ms-editor[open]{margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
+    .ms-advanced summary{cursor:pointer;padding:8px 0}.ms-service input[type=checkbox]{width:auto}
+    .ms-runtime{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:14px;margin:0}
+    .ms-runtime dt{font-size:12px;color:var(--muted)}.ms-runtime dd{margin:4px 0;overflow-wrap:anywhere}
+    .ms-service .banner{display:block;overflow-wrap:anywhere}.ms-service ul{margin:5px 0}
+    </style>"""
+    body = (style + "<section class='card ms-service'><div class='ms-current'><h2>当前生效的模型服务</h2>"
+            f"<strong>{esc(model)}</strong><p>{connection}</p></div>" + pending
+            + (form if model_service is not None else "<p class='muted'>当前无法编辑模型服务配置。</p>")
+            + "</section><section class='card'><h2>运行配置</h2><dl class='ms-runtime'>" + rows
+            + "</dl></section><section class='card'><h2>知识源</h2>"
+            + esc(knowledge) + "　<a href='/workbench/knowledge'>查看知识库 ›</a></section>")
     page_script = r"""
 <script>
 document.addEventListener("click", async e=>{
@@ -1581,12 +2959,13 @@ document.addEventListener("click", async e=>{
   if(key)payload.api_key=key;
   if(!payload.base_url){msg.textContent="服务地址不能为空";return}
   if(!payload.model_name){msg.textContent="模型 ID 不能为空";return}
+  const btn=e.target;btn.disabled=true;
   const {ok,data,error}=await safeFetch("/api/settings/model-service",{
     method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
-  if(!ok){msg.textContent="保存失败："+(error||"");return}
-  if(data&&data.validation_error){msg.textContent="校验失败："+data.validation_error;return}
-  msg.textContent="已保存 · 重启服务后生效";
-  toast("模型服务配置已保存，重启服务后生效");
+  if(!ok){btn.disabled=false;msg.textContent="保存失败："+(error||"");return}
+  if(data&&data.validation_error){btn.disabled=false;msg.textContent="校验失败："+data.validation_error;return}
+  msg.textContent=data.restart_required?"已保存 · 重启服务后生效":"已保存，与当前生效配置一致";
+  toast(msg.textContent);
   setTimeout(()=>location.reload(),1500);
 });
 </script>"""

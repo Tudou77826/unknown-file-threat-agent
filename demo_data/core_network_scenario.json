@@ -1,0 +1,32 @@
+{
+  "scenario_id": "core-demo-v2",
+  "version": "1.1.0",
+  "as_of": "2026-01-15T08:00:00Z",
+  "provenance": {
+    "kind": "synthetic_configuration",
+    "reference": "https://github.com/open5gs/open5gs/tree/main/configs/open5gs",
+    "note": "网络功能类型参考公开配置；拓扑、地址、部署与依赖为演示设计，不代表真实运行环境。"
+  },
+  "zones": [
+    {"id": "management", "name": "运维管理区", "cidr": "10.70.30.0/24"},
+    {"id": "control", "name": "核心网控制区", "cidr": "10.70.10.0/24"},
+    {"id": "userplane", "name": "核心网用户面区", "cidr": "10.70.20.0/24"}
+  ],
+  "hosts": [
+    {"id": "ctrl-01", "name": "控制节点 01", "cpu": 16, "memory_gb": 64, "interfaces": {"management": "10.70.30.11", "control": "10.70.10.101"}},
+    {"id": "ctrl-02", "name": "控制节点 02", "cpu": 16, "memory_gb": 64, "interfaces": {"management": "10.70.30.12", "control": "10.70.10.102"}},
+    {"id": "user-01", "name": "用户面节点 01", "cpu": 24, "memory_gb": 96, "interfaces": {"management": "10.70.30.21", "control": "10.70.10.103", "userplane": "10.70.20.101"}},
+    {"id": "data-01", "name": "基础资源节点 01", "cpu": 16, "memory_gb": 64, "interfaces": {"management": "10.70.30.31", "control": "10.70.10.104"}}
+  ],
+  "functions": [
+    {"id": "nrf-01", "type": "NRF", "name": "网络功能注册", "host": "ctrl-01", "ip": "10.70.10.11", "ports": [[7777, "tcp", "服务接口"]], "depends_on": []},
+    {"id": "udm-01", "type": "UDM", "name": "用户数据管理", "host": "ctrl-02", "ip": "10.70.10.12", "ports": [[7777, "tcp", "服务接口"]], "depends_on": ["nrf-01", "udr-01"]},
+    {"id": "udr-01", "type": "UDR", "name": "统一数据存储", "host": "data-01", "ip": "10.70.10.13", "ports": [[7777, "tcp", "服务接口"]], "depends_on": ["nrf-01"]},
+    {"id": "ausf-01", "type": "AUSF", "name": "鉴权服务", "host": "ctrl-02", "ip": "10.70.10.14", "ports": [[7777, "tcp", "服务接口"]], "depends_on": ["nrf-01", "udm-01"]},
+    {"id": "pcf-01", "type": "PCF", "name": "策略控制", "host": "ctrl-02", "ip": "10.70.10.15", "ports": [[7777, "tcp", "服务接口"]], "depends_on": ["nrf-01", "udr-01"]},
+    {"id": "nssf-01", "type": "NSSF", "name": "切片选择", "host": "ctrl-01", "ip": "10.70.10.16", "ports": [[7777, "tcp", "服务接口"]], "depends_on": ["nrf-01"]},
+    {"id": "amf-01", "type": "AMF", "name": "接入与移动性管理", "host": "ctrl-01", "ip": "10.70.10.17", "ports": [[7777, "tcp", "服务接口"], [38412, "sctp", "接入接口"]], "depends_on": ["nrf-01", "ausf-01", "udm-01", "nssf-01"]},
+    {"id": "smf-01", "type": "SMF", "name": "会话管理", "host": "ctrl-02", "ip": "10.70.10.18", "ports": [[7777, "tcp", "服务接口"], [8805, "udp", "转发控制"]], "depends_on": ["nrf-01", "pcf-01", "upf-01"]},
+    {"id": "upf-01", "type": "UPF", "name": "用户面转发", "host": "user-01", "ip": "10.70.10.19", "user_ip": "10.70.20.19", "ports": [[8805, "udp", "转发控制"]], "user_ports": [[2152, "udp", "用户面接口"]], "depends_on": []}
+  ]
+}

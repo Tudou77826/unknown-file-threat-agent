@@ -25,7 +25,7 @@ from ...contracts import (
     SocketActivityQuery,
 )
 from ..ports.evidence_query import DataAccessError
-from .activity_store import SQLiteActivityStore, _ACTIVITY_ADAPTER
+from .activity_store import SQLiteActivityStore, _read_activity
 
 
 INTERFACE_VERSION = "1.0"
@@ -62,7 +62,7 @@ def _source_event_type(activity) -> str | None:
 def _all_refs(activity) -> set[str]:
     refs = set(activity.subject_refs) | set(activity.actor_refs) | set(activity.target_refs)
     for name in (
-        "host_ref", "process_ref", "parent_process_ref", "source_endpoint_ref",
+        "host_ref", "process_ref", "peer_process_ref", "parent_process_ref", "source_endpoint_ref",
         "destination_endpoint_ref", "socket_ref", "file_ref", "acting_process_ref",
         "service_ref", "executable_ref", "package_ref", "asset_ref",
     ):
@@ -107,19 +107,11 @@ class SQLiteActivityQueryAdapter:
         return self._query(query)
 
     def _query(self, query: ActivityQueryBase) -> ActivityQueryResult:
-        scope_domain = _SCOPE_DOMAIN_BY_ACTIVITY[query.activity_type]
-        if scope_domain != "extension" and scope_domain not in query.scope.allowed_domains:
-            raise DataAccessError(f"Activity type {query.activity_type!r} is outside the authorized scope")
-        requested_hosts = list(dict.fromkeys(query.host_refs or query.scope.host_ids))
-        unauthorized = sorted(set(requested_hosts) - set(query.scope.host_ids))
-        if unauthorized:
-            raise DataAccessError(f"Hosts are outside the authorized scope: {unauthorized}")
-        start = query.start_time or query.scope.start_time
-        end = query.end_time or query.scope.end_time
-        if query.scope.start_time and start and start < query.scope.start_time:
-            raise DataAccessError("Requested start_time is outside the authorized scope")
-        if query.scope.end_time and end and end > query.scope.end_time:
-            raise DataAccessError("Requested end_time is outside the authorized scope")
+        # Scope describes the initial case context; explicit query fields are
+        # optional search filters, not inherited authorization constraints.
+        requested_hosts = list(dict.fromkeys(query.host_refs))
+        start = query.start_time
+        end = query.end_time
 
         sql = (
             "SELECT observed_at, activity_id, source_system, payload_json "
@@ -127,7 +119,10 @@ class SQLiteActivityQueryAdapter:
         )
         args: list[Any] = [query.tenant_id, query.activity_type]
         if requested_hosts and query.activity_type != "asset":
-            sql += f" AND host_ref IN ({','.join('?' for _ in requested_hosts)})"
+            host_filter = f"host_ref IN ({','.join('?' for _ in requested_hosts)})"
+            if query.activity_type == "extension":
+                host_filter = f"({host_filter} OR host_ref IS NULL)"
+            sql += " AND " + host_filter
             args.extend(requested_hosts)
         if start:
             sql += " AND observed_at>=?"
@@ -152,7 +147,7 @@ class SQLiteActivityQueryAdapter:
         rows = self.store.connection.execute(sql, args).fetchall()
         matched = []
         for row in rows:
-            activity = _ACTIVITY_ADAPTER.validate_json(row["payload_json"])
+            activity = _read_activity(row["payload_json"])
             if self._matches(activity, query, resolved_entity_refs):
                 matched.append(activity)
             if len(matched) > query.limit:
@@ -194,6 +189,8 @@ class SQLiteActivityQueryAdapter:
     @staticmethod
     def _matches(activity, query: ActivityQueryBase, resolved_entity_refs: set[str]) -> bool:
         refs = _all_refs(activity)
+        if query.host_refs and query.activity_type != "asset" and getattr(activity, "host_ref", None) not in query.host_refs:
+            return False
         if query.entity_refs and not refs.intersection(resolved_entity_refs):
             return False
         if query.activity_type == "asset" and query.host_refs and not refs.intersection(query.host_refs):

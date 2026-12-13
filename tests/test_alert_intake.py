@@ -281,6 +281,46 @@ def test_mapper_converts_timestamps_and_optional_clues():
     assert payload["Container_id"] == "ctr-9"
 
 
+def test_default_intake_reads_local_alerts_without_host_configuration(tmp_path, runtime_store):
+    from types import SimpleNamespace
+    from threat_agent.bootstrap.settings import AppSettings, IntakeSettings, WorkbenchSettings
+    from threat_agent.bootstrap.workbench_bindings import build_alert_intake
+    from threat_agent.data_foundation import SQLiteAlertStore
+
+    settings = AppSettings.load(
+        env_file=tmp_path / "missing.env", environ={"THREAT_AGENT_DEFAULT_TENANT": TENANT},
+    )
+    settings = settings.model_copy(update={
+        "intake": IntakeSettings(enabled=True, state_path=tmp_path / "intake.sqlite", host_ids=[]),
+        "workbench": WorkbenchSettings(alert_activity_store_path=tmp_path / "data.sqlite"),
+    })
+    source = SQLiteAlertStore(settings.workbench.alert_activity_store_path)
+    try:
+        source.upsert_alert(_alert("local", detected_at=datetime.now(timezone.utc)))
+    finally:
+        source.close()
+    sink = RecordingSink(runtime_store)
+    service = SimpleNamespace(start_alert=sink.start_alert, runtime_store=runtime_store)
+    connector = build_alert_intake(settings, service, None)
+    try:
+        assert connector is not None
+        assert connector.poll_once().created_run_ids == ["run-001"]
+        assert sink.payloads[0]["Sub_asset"] == HOST
+    finally:
+        connector.close()
+
+
+def test_poll_deduplicates_by_source_partition_too(runtime_store, state_store):
+    first = _alert("same", detected_at=NOW - timedelta(minutes=1))
+    second = first.model_copy(update={"tenant_id": "another-source-partition"})
+    sink = RecordingSink(runtime_store)
+    connector = _connector(
+        lambda query: QueryPage(records=[first, second]), sink, state_store, runtime_store,
+    )
+    assert len(connector.poll_once().created_run_ids) == 2
+    assert connector.poll_once().created_run_ids == []
+
+
 def test_poll_endpoint_reports_and_lists_events(runtime_store, state_store):
     connector = _connector(
         lambda query: QueryPage(

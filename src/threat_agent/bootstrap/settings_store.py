@@ -102,6 +102,10 @@ class ModelServiceSettingsStore:
             disable_proxy=flag("MODEL_DISABLE_PROXY"),
         )
 
+    def api_key_changed(self, effective_key: str | None) -> bool:
+        saved_key = self._read_values().get(_API_KEY)
+        return bool(saved_key and saved_key != effective_key)
+
     def _read_values(self) -> dict[str, str]:
         values: dict[str, str] = {}
         if not self.env_path.exists():

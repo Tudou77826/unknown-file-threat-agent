@@ -2,18 +2,16 @@
 business investigation boundary.
 
 This module is the composition root adapter: it touches both case_management
-(the typed single-host policy) and judgment (the gateway), so it lives in
+(the typed run identity and evidence policy) and judgment (the gateway), so it lives in
 bootstrap by the dependency rules enforced in test_architecture_dependencies.
 
 Division of labor:
 
-- The typed ``SingleHostBoundaryPolicy`` stays the single authorization
-  truth. ``SingleHostToolBoundary.authorize`` delegates to it and translates
-  business denials into the middleware's structured rejection.
-- Typed result validation and ledger recording stay inside the gateway
-  (defense in depth). ``validate`` mirrors the two result-level guarantees —
-  run identity and alert-host containment — at the serialized ToolMessage
-  level; full typed checks remain gateway-side.
+- ``SingleHostToolBoundary.authorize`` delegates run identity and evidence
+  reference checks to the typed policy and translates denials.
+- Typed result validation and ledger recording stay inside the gateway.
+  ``validate`` mirrors the run identity check at the serialized ToolMessage
+  level; it does not impose an alert-host or time boundary.
 - ``investigation_gateway_tools`` builds executing langchain tools with the
   same model-facing catalog the planner registers, each delegating to
   ``InvestigationToolGateway.invoke`` with server-side identity.
@@ -22,6 +20,7 @@ Division of labor:
 from __future__ import annotations
 
 import json
+from contextvars import ContextVar
 from typing import Any, Callable
 
 from langchain_core.messages import ToolMessage
@@ -38,19 +37,26 @@ from ..agent_middleware import (
     ReducerMiddleware,
 )
 from ..case_management import SingleHostBoundaryPolicy
-from ..data_foundation.ports.evidence_query import DataAccessError
+from ..data_foundation.ports.evidence_query import (
+    DataAccessError,
+    DataQueryFailed,
+    UnsupportedDataQuery,
+)
 from ..contracts import InvestigationToolLedger, ToolRuntimeContext
 from ..judgment import (
     BoundaryViolationError as BusinessViolation,
     InvestigationToolGateway,
 )
-from ..judgment.application.data_tool_planner import TOOL_DEFINITIONS
+from ..judgment.application.data_tool_planner import TOOL_DEFINITIONS, TOOL_EXAMPLES, describe_investigation_tool
 from ..judgment.application.tool_observation import brief_result
 from ..judgment.domain.models import Budget
 
 
+current_tool_call_id: ContextVar[str | None] = ContextVar("investigation_tool_call_id", default=None)
+
+
 class SingleHostToolBoundary:
-    """Adapt the typed single-host policy to the ToolBoundary protocol."""
+    """Adapt the typed evidence policy to the ToolBoundary protocol."""
 
     def __init__(
         self,
@@ -85,7 +91,6 @@ class SingleHostToolBoundary:
         payload = _json_payload(message)
         if payload is not None:
             self._check_identity(tool_name, payload)
-            self._check_hosts(tool_name, payload)
         return message
 
     def _check_identity(self, tool_name: str, payload: dict[str, Any]) -> None:
@@ -98,27 +103,6 @@ class SingleHostToolBoundary:
             raise ValueError(
                 f"Query result identity does not match the run context for tool {tool_name}"
             )
-
-    def _check_hosts(self, tool_name: str, payload: dict[str, Any]) -> None:
-        hosts = set(self.context.scope.host_ids)
-        activities = payload.get("activities")
-        if not isinstance(activities, list):
-            timeline = payload.get("timeline")
-            activities = timeline if isinstance(timeline, list) else []
-        for activity in activities:
-            if not isinstance(activity, dict):
-                continue
-            host = activity.get("host_ref")
-            if host is not None and host not in hosts:
-                raise MiddlewareViolation(
-                    BoundaryRejection(
-                        code="host_out_of_scope",
-                        tool_name=tool_name,
-                        message="工具结果包含授权主机之外的活动",
-                        resource_refs=[str(host)],
-                    )
-                )
-
 
 def _json_payload(message: ToolMessage) -> dict[str, Any] | None:
     if not isinstance(message.content, str):
@@ -138,25 +122,52 @@ def investigation_gateway_tools(
     """Executing tools over the gateway, sharing the planner's tool catalog."""
 
     def build(name: str, schema: type, description: str) -> StructuredTool:
+        def invalid_arguments(error) -> str:
+            issues = [
+                {"field": ".".join(str(part) for part in item.get("loc", ())), "message": item.get("msg", "")}
+                for item in error.errors(include_input=False)
+            ]
+            return json.dumps({
+                "error": "tool_input_rejected", "error_type": "ValidationError",
+                "message": "工具参数不符合要求", "issues": issues,
+                "parameter_example": TOOL_EXAMPLES[name],
+                "example_note": "示例中的标识仅作格式演示，须使用实际查询结果。",
+            }, ensure_ascii=False)
+
         def execute(**arguments: Any) -> dict:
             # Domain-level tool failures (unknown refs, invalid arguments) are
             # returned to the model as observable errors so it can self-correct;
             # only truly unexpected bugs propagate and fail the run.
             try:
-                result = gateway.invoke(name, dict(arguments), context, ledger)
+                result = gateway.invoke(name, dict(arguments), context, ledger, tool_call_id=current_tool_call_id.get())
             except (DataAccessError, ValueError, KeyError) as error:
-                return {
-                    "error": "tool_input_rejected",
+                if isinstance(error, UnsupportedDataQuery):
+                    error_code = "data_capability_unsupported"
+                elif isinstance(error, DataQueryFailed):
+                    error_code = "data_query_failed"
+                elif isinstance(error, DataAccessError):
+                    error_code = "data_access_failed"
+                else:
+                    error_code = "tool_input_rejected"
+                failure = {
+                    "error": error_code,
                     "error_type": type(error).__name__,
                     "message": str(error),
                 }
+                if isinstance(error, DataAccessError):
+                    failure["query_conditions"] = json.loads(json.dumps(arguments, default=str))
+                if error_code == "tool_input_rejected":
+                    failure["parameter_example"] = TOOL_EXAMPLES[name]
+                    failure["example_note"] = "示例中的标识仅作格式演示，须使用实际查询结果。"
+                return failure
             return result.model_dump(mode="json")
 
         return StructuredTool.from_function(
             func=execute,
             name=name,
-            description=description,
+            description=describe_investigation_tool(name, description),
             args_schema=schema,
+            handle_validation_error=invalid_arguments,
         )
 
     return [
@@ -198,6 +209,7 @@ def budget_middleware_for(
             max_tool_calls=case_budget.max_tool_calls,
             max_total_tokens=max_total_tokens,
         ),
+        remind_model=True,
         on_event=on_event,
     )
 
@@ -222,6 +234,8 @@ class BriefToolResultReducer:
     activity lists)."""
 
     def reduce(self, tool_name: str, result) -> dict:
+        if tool_name == "load_skill":
+            return result
         if not isinstance(result, dict):
             return result
         return brief_result(result)

@@ -206,3 +206,16 @@ def test_post_invalid_url_returns_error(tmp_path):
         "context_window_tokens": 64000,
     })
     assert response.status_code == 422
+
+def test_key_only_change_shows_pending_without_exposing_key(tmp_path):
+    client, surface = _client(tmp_path)
+    payload = {**surface.read()["effective"], "base_url": "https://model.example/v1", "model_name": "m"}
+    model = surface._settings.judgment_model.model_copy(update={
+        "base_url": payload["base_url"], "model_name": "m", "api_key": None,
+    })
+    surface._settings = surface._settings.model_copy(update={"judgment_model": model})
+    result = client.post("/api/settings/model-service", json={**payload, "api_key": "local-test-value"})
+    assert result.json()["restart_required"]
+    page = client.get("/workbench/settings").text
+    assert "API Key 已更新" in page
+    assert "local-test-value" not in page + result.text

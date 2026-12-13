@@ -696,8 +696,8 @@ def settle(*, source: Path, bundle: Path, host_id: str, suite_root: Path, worksp
 
 def _parse_conn_poll(bundle: Path, host_id: str):
     """conn_poll.log: repeated (timestamp, ss -tnp) blocks → network
-    envelopes. auditd's connect leaves only the sockaddr pointer; the
-    remote 4-tuple comes from this poller. De-duplicated per (pid, remote)."""
+    envelopes. Unlike a SOCKADDR audit record, this also observes TCP state.
+    De-duplicated per (pid, remote)."""
 
     import re as _re
     from threat_agent.capability_validation import RawTelemetryEnvelope

@@ -63,7 +63,7 @@ def _store(tmp_path: Path) -> SQLiteActivityStore:
             "event_id": "network-1", "event_type": "network_connection", "domain": "network",
             "source_system": "edr-network", "observed_at": "2026-04-23T03:21:44Z",
             "host_id": "host-1", "subject_refs": ["process:host-1:10:1776914444000", "endpoint:203.0.113.5:443"],
-            "data": {"process_ref": "process:host-1:10:1776914444000", "protocol": "tcp"},
+            "data": {"process_ref": "process:host-1:10:1776914444000", "protocol": "tcp", "explicit_null": None},
         },
     ]
     BatchIngestionService(store, parser).ingest_payloads(manifest, events, ingested_at=NOW)
@@ -130,9 +130,10 @@ def test_gateway_exposes_domain_data_tools_and_routes_typed_query(tmp_path: Path
         )
         ledger = InvestigationToolLedger()
         assert gateway.tool_names == (
+            "query_related_alerts",
             "query_process_activities", "query_network_activities", "query_socket_activities",
             "query_file_activities", "query_service_activities", "query_package_activities",
-            "query_asset_activities", "query_authentication_activities", "explore_entity",
+            "query_asset_activities", "query_authentication_activities", "query_extension_activities", "search_entities", "explore_entity",
             "get_raw_records", "calculate_activity_metrics",
         )
         result = gateway.invoke(
@@ -151,16 +152,15 @@ def test_gateway_exposes_domain_data_tools_and_routes_typed_query(tmp_path: Path
         store.close()
 
 
-def test_gateway_rejects_out_of_scope_host(tmp_path: Path):
+def test_gateway_accepts_other_host_query(tmp_path: Path):
     store = _store(tmp_path)
     try:
         gateway = InvestigationToolGateway(SQLiteInvestigationDataAdapter(store), _boundary())
-        with pytest.raises(BoundaryViolationError) as denial:
-            gateway.invoke(
-                "query_process_activities", {"host_refs": ["host-2"]},
-                _context(), InvestigationToolLedger(),
-            )
-        assert denial.value.code == "host_out_of_scope"
+        result = gateway.invoke(
+            "query_process_activities", {"host_refs": ["host-2"]},
+            _context(), InvestigationToolLedger(),
+        )
+        assert all(item.host_ref == "host-2" for item in result.activities)
     finally:
         store.close()
 
@@ -185,13 +185,18 @@ def test_raw_and_metric_tools_require_activity_returned_in_same_run(tmp_path: Pa
         # section instead of silently returning an empty payload.
         projected = gateway.invoke(
             "get_raw_records",
-            {"activity_refs": [ref], "field_paths": ["protocol", "data.process_ref", "observed_at"]},
+            {"activity_refs": [ref], "field_paths": ["protocol", "data.process_ref", "observed_at", "explicit_null", "command_line"]},
             _context(), ledger,
         )
         payload = projected.records[0].payload
         assert payload["protocol"] == "tcp"
         assert payload["data.process_ref"] == "process:host-1:10:1776914444000"
         assert "observed_at" in payload
+        assert payload["explicit_null"] is None
+        assert projected.records[0].field_selection_applied is True
+        assert projected.records[0].missing_field_paths == ["command_line"]
+        assert "data.protocol" in projected.records[0].available_field_paths
+        assert raw.records[0].field_selection_applied is False
         metrics = gateway.invoke(
             "calculate_activity_metrics",
             {"operation": "connection_pattern", "activity_refs": [ref]}, _context(), ledger,
@@ -326,7 +331,8 @@ def test_grounding_validator_locates_unknown_refs_scope_and_candidate_relations(
         issues = ReportGroundingValidator().validate(state, draft)
         codes = {issue.code for issue in issues}
         assert "unknown_evidence_ref" in codes
-        assert "host_assertion_out_of_scope" in codes
+        assert "host_assertion_out_of_scope" not in codes
+        assert "host_assertion_unverified" in codes
         assert "relation_not_confirmed" in codes
         assert all(issue.blocking for issue in issues)
         locations = {issue.location for issue in issues}

@@ -11,6 +11,10 @@ Covers the three contracts of ``report_assembly``:
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from threading import Event
+from types import SimpleNamespace
+
+import pytest
 
 from threat_agent.contracts.activity import ProcessActivity
 from threat_agent.contracts.data_boundary import (
@@ -39,6 +43,7 @@ from threat_agent.judgment.application.report_assembly import (
     publish_report_via_assembly,
 )
 from threat_agent.judgment.application.report_draft import ReportDraft
+from threat_agent.judgment.application.report_review import review_context
 from threat_agent.judgment.application.report_validation import (
     ReportGroundingValidator,
     ReportValidationIssue,
@@ -107,6 +112,30 @@ def _query_result(
             for activity in activities
         ],
     )
+
+
+@pytest.mark.parametrize("event_type", ["approved_endpoint", "package_provenance", "file_reputation", "source_assessment"])
+def test_external_assessments_cannot_return_as_report_citations(event_type):
+    from threat_agent.judgment.application.reporting import evidence_catalog
+    from threat_agent.judgment.application.report_validation import external_assessment_refs
+
+    state = _state()
+    tagged = state.tool_ledger.query_results[0].activities[0].model_copy(update={
+        "extension": {"source_event_type": event_type},
+    })
+    query = _query_result("labels-only", [tagged])
+    state.tool_ledger.query_results = [query]
+    excluded = external_assessment_refs(state)
+    refs = {tagged.activity_id, query.evidence_references[0].evidence_id, query.query_id, "rel-resolved-1"}
+    assert refs <= excluded
+    assert not set(evidence_catalog(state)["citable_activity_ids"]) & refs
+    assert PointerCatalog.build(state).resolve(sorted(refs))[0] == []
+    draft = ReportDraft(
+        verdict=CandidateVerdict(level="benign", threat_type="unknown",
+                                 summary="标签给出的判断", supporting_refs=[tagged.activity_id]),
+        executive_summary="标签给出的判断",
+    )
+    assert any(i.location == "verdict.supporting_refs" for i in ReportGroundingValidator().validate(state, draft))
 
 
 def _state() -> InvestigationState:
@@ -229,6 +258,22 @@ def test_assembly_fills_mechanical_fields_from_ledger():
     assert ReportGroundingValidator().validate(state, draft) == []
 
 
+def test_observed_other_host_and_earlier_time_are_preserved():
+    state = _state()
+    earlier = datetime(2025, 12, 30, tzinfo=UTC)
+    activity = _activity("activity-cross-host", earlier, host="host-2")
+    state.tool_ledger.query_results.append(_query_result("query-cross-host", [activity]))
+    state.tool_ledger.authorized_activity_refs.append(activity.activity_id)
+    judgment = _judgment(
+        verdict_refs=[activity.activity_id], confirmed_relations=[], units=[],
+    )
+    draft, _ = assemble_report_draft(state, judgment, PointerCatalog.build(state))
+    assert draft.asserted_host_refs == ["host-2"]
+    assert draft.asserted_start == earlier
+    assert not any(issue.code == "host_assertion_unverified"
+                   for issue in ReportGroundingValidator().validate(state, draft))
+
+
 def test_assembly_downgrades_candidate_relations_and_drops_unknown_refs():
     state = _state()
     catalog = PointerCatalog.build(state)
@@ -247,6 +292,20 @@ def test_assembly_downgrades_candidate_relations_and_drops_unknown_refs():
     assert set(notes.dropped_refs) == {"made-up-ref", "ghost"}
     assert draft.key_evidence[0].supporting_refs == ["activity-raw-001"]
     assert "dropped_refs:ghost" in draft.key_evidence[0].limitations
+    assert "dropped_refs:ghost,made-up-ref" in draft.limitations
+
+
+def test_published_report_discloses_dropped_verdict_and_relation_references():
+    state = _state()
+    judgment = _judgment(
+        verdict_refs=["a001", "unknown-verdict"],
+        confirmed_relations=["r001", "unknown-relation"],
+    )
+    report = publish_report_via_assembly(state, _FakeAssembledComposer([judgment]))
+
+    assert report.publication_status == "grounded"
+    assert report.verdict.supporting_refs == ["activity-raw-001"]
+    assert "dropped_refs:unknown-verdict,unknown-relation" in report.limitations
 
 
 def test_assembly_clamps_times_to_scope_and_defaults_hosts():
@@ -285,17 +344,16 @@ def test_backstops_fix_mechanical_violations_without_llm():
     codes = {issue.code for issue in issues}
     assert {
         "query_boundary_not_executed",
-        "host_assertion_out_of_scope",
-        "time_assertion_out_of_scope",
+        "host_assertion_unverified",
         "relation_not_confirmed",
     } <= codes
 
     fixed, changed = apply_assembly_backstops(state, draft, issues)
     assert changed
     assert fixed.query_boundary_refs == ["query-001"]
-    assert fixed.asserted_host_refs == ["host-1"]
-    assert fixed.asserted_start == state.scope.start_time
-    assert fixed.asserted_end == state.scope.end_time
+    assert fixed.asserted_host_refs == []
+    assert fixed.asserted_start == draft.asserted_start
+    assert fixed.asserted_end == draft.asserted_end
     assert fixed.confirmed_relation_refs == []
     assert "unknown-ref" not in fixed.supporting_evidence_refs
     assert ReportGroundingValidator().validate(state, fixed) == []
@@ -357,6 +415,63 @@ def test_publish_via_assembly_happy_path_no_rejudge():
     assert state.budget.report_rejudgments_used == 0
     assert state.report_validation_errors == []
     assert composer.rejudge_inputs == []
+
+
+def test_semantic_review_repairs_and_rechecks_a_claim():
+    class Composer(_FakeAssembledComposer):
+        def __init__(self, judgments):
+            super().__init__(judgments)
+            self.reviewed = []
+        def review_judgment(self, state, draft):
+            self.reviewed.append(draft.executive_summary)
+            if "无外网连接" in draft.executive_summary:
+                return [ReportValidationIssue(code="semantic_unsupported_claim", location="semantic_review",
+                                              message="另一主机的网络未查询")]
+            return []
+    state = _state()
+    composer = Composer([_judgment(verdict_summary="另一主机无外网连接"),
+                         _judgment(verdict_summary="另一主机网络未查询")])
+    publisher = _RecordingPublisher()
+    publish_report_via_assembly(state, composer, publisher=publisher)
+    assert composer.reviewed == ["另一主机无外网连接", "另一主机网络未查询"]
+    assert composer.rejudge_inputs[0][1][0].message == "另一主机的网络未查询"
+    assert publisher.published[0][0].executive_summary == "另一主机网络未查询"
+    assert state.budget.report_rejudgments_used == 1
+
+
+def test_unresolved_semantic_issue_falls_back_when_budget_exhausted():
+    class Composer(_FakeAssembledComposer):
+        def review_judgment(self, state, draft):
+            return [ReportValidationIssue(code="semantic_unsupported_claim", location="semantic_review", message="查询范围不足")]
+    state = _state()
+    state.budget.max_report_rejudgments = 0
+    publisher = _RecordingPublisher()
+    publish_report_via_assembly(state, Composer([_judgment()]), publisher=publisher)
+    assert publisher.published[0][1] == "fallback"
+    assert publisher.published[0][0].verdict.level.value == "insufficient_evidence"
+    assert "不能据此认定底层没有证据" in publisher.published[0][0].executive_summary
+
+
+def test_semantic_review_failure_is_not_treated_as_success():
+    class Composer(_FakeAssembledComposer):
+        def review_judgment(self, state, draft):
+            raise RuntimeError("review unavailable")
+    with pytest.raises(RuntimeError, match="review unavailable"):
+        publish_report_via_assembly(_state(), Composer([_judgment()]), publisher=_RecordingPublisher())
+
+
+def test_stopped_run_discards_late_semantic_review_result():
+    from threat_agent.bootstrap.demo import ObservableReportComposer
+    from threat_agent.bootstrap.middleware_runtime import RunStopped
+    stop = Event()
+    class Delegate:
+        pipeline = "assembled"
+        def review_judgment(self, state, draft):
+            stop.set()
+            return []
+    wrapper = ObservableReportComposer(Delegate(), lambda *_args: None, stop)
+    with pytest.raises(RunStopped):
+        wrapper.review_judgment(None, None)
 
 
 def test_publish_via_assembly_repairs_unsupported_verdict_with_unit_rejudge():
@@ -488,6 +603,7 @@ def test_backstop_strip_is_scoped_to_named_locations():
     fixed, changed = apply_assembly_backstops(state, draft, issues)
     assert changed
     assert fixed.verdict.contradicting_refs == []
+    assert "dropped_refs:query-ghost-999" in fixed.limitations
     # 陈述层的查询引用没有被牵连
     assert fixed.key_evidence[0].supporting_refs == ["query-001"]
     assert ReportGroundingValidator().validate(state, fixed) == []
@@ -504,3 +620,64 @@ def test_assembled_composer_builds_from_model_without_tools():
     assert composer.pipeline == "assembled"
     assert composer.legacy is not None
     assert composer.model_name == "fake-json"
+    assert "没有执行过的查询只能写为未调查" in composer.synthesis_system_prompt
+    assert "跨主机数据按实际查询结果和证据判断" in composer.synthesis_system_prompt
+    assert "没有执行过的查询只能写为未调查" in composer.legacy.system_prompt
+
+
+def test_semantic_reviewer_retries_findings_that_do_not_quote_the_report():
+    class Model:
+        model_name = "fake-json"
+        def __init__(self):
+            self.calls = 0
+        def with_structured_output(self, schema, **kwargs):
+            return self
+        def invoke(self, messages):
+            self.calls += 1
+            if self.calls == 1:
+                return {"query_boundary_assessment": "已核对", "authorization_assessment": "无授权断言",
+                        "authorization_status": "not_applicable",
+                        "findings": [{"claim": "并不存在的原文", "reason": "不符合范围"}]}
+            assert "applied_scope" in messages[1]["content"] and "host-1" in messages[1]["content"]
+            return {"query_boundary_assessment": "已核对", "authorization_assessment": "无授权断言",
+                    "authorization_status": "not_applicable",
+                    "findings": [{"claim": "周期性回连", "reason": "固定周期未被查询结果支持"}]}
+    model = Model()
+    composer = AssembledReportComposer(model, None)
+    state = _state()
+    draft, _ = assemble_report_draft(state, _judgment(), PointerCatalog.build(state))
+    issues = composer.review_judgment(state, draft)
+    assert model.calls == 2 and len(issues) == 1
+    assert issues[0].code == "semantic_unsupported_claim" and "周期性回连" in issues[0].message
+
+
+def test_semantic_reviewer_cannot_drop_an_unsupported_authorization_assessment():
+    class Model:
+        model_name = "fake-json"
+        def with_structured_output(self, schema, **kwargs):
+            return self
+        def invoke(self, messages):
+            return {"query_boundary_assessment": "审批查询为空", "authorization_assessment": "不能断定越权",
+                    "authorization_status": "unsupported", "authorization_claim": "账号越权使用",
+                    "findings": []}
+    state = _state()
+    draft, _ = assemble_report_draft(state, _judgment(verdict_summary="账号越权使用"), PointerCatalog.build(state))
+    issues = AssembledReportComposer(Model(), None).review_judgment(state, draft)
+    assert len(issues) == 1 and "账号越权使用" in issues[0].message
+
+
+def test_review_context_calculates_intervals_from_returned_connections_without_duplicates():
+    def connection(identifier, day, hour):
+        return SimpleNamespace(activity_type="network", operation="connect", activity_id=identifier,
+                               process_ref="p", destination_endpoint_ref="e",
+                               observed_at=datetime(2026, 1, day, hour, 18, tzinfo=UTC))
+    first, second = connection("a", 13, 10), connection("b", 15, 9)
+    def query(items):
+        return SimpleNamespace(activities=items, model_dump=lambda **_: {"query_id": "q", "activities": []})
+    ledger = SimpleNamespace(query_results=[query([first, second]), query([first])], entity_results=[],
+                             metric_results=[], raw_record_results=[], traces=[])
+    state = SimpleNamespace(tool_ledger=ledger, raw_input={})
+    draft = SimpleNamespace(model_dump=lambda **_: {})
+    intervals = review_context(state, draft)["observed_connection_intervals"]
+    assert len(intervals) == 1 and intervals[0]["interval_seconds"] == [47 * 3600]
+    assert len(intervals[0]["observed_times"]) == 2

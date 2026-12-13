@@ -56,6 +56,18 @@ def test_settings_reject_non_positive_budget(tmp_path: Path):
         AppSettings.load(env_file=env_file, environ={})
 
 
+def test_planner_token_budget_is_optional_and_validated(tmp_path: Path):
+    env_file = tmp_path / "missing.env"
+    assert AppSettings.load(env_file=env_file, environ={}).judgment_budget.max_total_tokens is None
+    settings = AppSettings.load(
+        env_file=env_file, environ={"JUDGMENT_MAX_TOTAL_TOKENS": "1200"}
+    )
+    assert settings.judgment_budget.max_total_tokens == 1200
+    assert "planner_total_tokens=1200*" in format_effective_settings(settings)
+    with pytest.raises(ValidationError):
+        AppSettings.load(env_file=env_file, environ={"JUDGMENT_MAX_TOTAL_TOKENS": "0"})
+
+
 def test_effective_settings_summary_marks_overrides_and_masks_keys(tmp_path: Path):
     settings = AppSettings.load(
         env_file=tmp_path / "missing.env",
@@ -70,7 +82,6 @@ def test_effective_settings_summary_marks_overrides_and_masks_keys(tmp_path: Pat
     assert "judgment=some-model*" in summary
     assert "judgment=90s*" in summary
     assert "iterations=30" in summary and "iterations=30*" not in summary
-    assert "lookback=24h" in summary and "lookback=24h*" not in summary
     # The API key itself never appears, only its state.
     assert "sk-secret-value" not in summary
     assert "key=<set>*" in summary

@@ -4,6 +4,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+import threading
+import time
+from fastapi.testclient import TestClient
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
 from langchain_core.messages import AIMessage
 from langgraph.graph import END, START, StateGraph
@@ -174,16 +178,22 @@ def test_debug_service_audits_resume_and_never_touches_run_rows(tmp_path: Path):
     )
     port = FakeCheckpointPort()
     emitted: list[tuple] = []
+    running = {"active": True}
     service = DebugService(
         tenant_id=TENANT,
         checkpoints=port,
         runtime_store=store,
         emit=lambda run_id, kind, message, details=None: emitted.append((run_id, kind, details or {})),
+        is_run_active=lambda _run_id: running["active"],
     )
     try:
         refs = service.list_checkpoints(RUN)
         assert [ref.checkpoint_id for ref in refs] == ["cp-1", "cp-2"]
 
+        with pytest.raises(RuntimeError, match="运行线程仍在执行"):
+            service.resume(RUN, "cp-2", value=None)
+        assert port.resume_calls == []
+        running["active"] = False
         result = service.resume(RUN, "cp-2", value=None)
         assert result == {"lifecycle_status": "complete"}
         assert port.resume_calls == [("cp-2", None)]
@@ -195,3 +205,89 @@ def test_debug_service_audits_resume_and_never_touches_run_rows(tmp_path: Path):
         assert debug_events, "replay events must be marked as debug"
     finally:
         store.close()
+
+
+def test_debug_reservation_is_atomic_and_close_waits_for_worker(tmp_path: Path):
+    from datetime import datetime, timezone
+    from threat_agent.contracts import InvestigationRun
+
+    store = SQLiteInvestigationRuntimeStore(tmp_path / "debug-leases.sqlite")
+    store.create_run(
+        InvestigationRun(tenant_id=TENANT, case_id="case-1", source_identity="test",
+                         run_id=RUN, status="failed", stage="error",
+                         started_at=datetime.now(timezone.utc)),
+        dataset_id="dataset", profile_id="profile",
+    )
+    run_service = RunService(RunServiceConfig(tenant_id=TENANT), execution=None,
+                             resolve_case=lambda *_: "case-1", runtime_store=store)
+    run_service._expired_runs.add(RUN)
+    entered, release, finished = threading.Event(), threading.Event(), threading.Event()
+
+    class BlockingCheckpoint(FakeCheckpointPort):
+        def resume(self, request, checkpoint_id, *, value, emit=None):
+            self.resume_calls.append((checkpoint_id, value))
+            emit("graph", "debug started", {})
+            entered.set()
+            try:
+                assert release.wait(3)
+                emit("tool", "debug returned", {})
+                return {"lifecycle_status": "complete"}
+            finally:
+                finished.set()
+
+    port = BlockingCheckpoint()
+    debug = DebugService(tenant_id=TENANT, checkpoints=port, runtime_store=store,
+                         run_service=run_service, is_run_active=run_service.is_run_active)
+    try:
+        debug.start_resume(RUN, "cp-1")
+        assert entered.wait(2)
+        with pytest.raises(RuntimeError, match="运行线程仍在执行"):
+            debug.start_resume(RUN, "cp-2")
+        with pytest.raises(RuntimeError, match="运行线程仍在执行"):
+            debug.resume(RUN, "cp-2")
+        from threat_agent.presentation.api.routes import create_app
+        client = TestClient(create_app(None, demo_run_service=run_service, debug_service=debug))
+        assert client.post(f"/api/debug/runs/{RUN}/resume", json={"checkpoint_id": "cp-2"}).status_code == 409
+        assert port.resume_calls == [("cp-1", None)]
+        # A callback from the expired original is discarded while the leased
+        # debug generation remains visible, without changing the run row.
+        run_service._emit(RUN, "graph", "late original", {})
+        events = store.list_operational_events(TENANT, RUN)
+        assert any(event.details.get("message") == "debug started" for event in events)
+        assert not any(event.details.get("message") == "late original" for event in events)
+        assert store.get_run(TENANT, RUN).stage == "error"
+        run_service.close()
+        assert not run_service._store_closed
+        release.set()
+        assert finished.wait(2)
+        deadline = time.monotonic() + 2
+        while not run_service._store_closed and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert run_service._store_closed
+    finally:
+        release.set()
+        run_service.close()
+
+
+def test_failed_debug_thread_start_releases_reservation(tmp_path: Path, monkeypatch):
+    from datetime import datetime, timezone
+    from threat_agent.contracts import InvestigationRun
+
+    store = SQLiteInvestigationRuntimeStore(tmp_path / "start-error.sqlite")
+    store.create_run(
+        InvestigationRun(tenant_id=TENANT, case_id="case-1", source_identity="test",
+                         run_id=RUN, status="failed", stage="error",
+                         started_at=datetime.now(timezone.utc)),
+        dataset_id="dataset", profile_id="profile",
+    )
+    run_service = RunService(RunServiceConfig(tenant_id=TENANT), execution=None,
+                             resolve_case=lambda *_: "case-1", runtime_store=store)
+    debug = DebugService(tenant_id=TENANT, checkpoints=FakeCheckpointPort(),
+                         runtime_store=store, run_service=run_service)
+    monkeypatch.setattr(threading.Thread, "start", lambda _thread: (_ for _ in ()).throw(RuntimeError("start failed")))
+    try:
+        with pytest.raises(RuntimeError, match="start failed"):
+            debug.start_resume(RUN, "cp-1")
+        assert not run_service.is_run_active(RUN)
+    finally:
+        run_service.close()

@@ -15,6 +15,7 @@ Write-ownership invariants (architecture test rule 5):
 
 from __future__ import annotations
 
+import json
 import re
 import threading
 import uuid
@@ -34,7 +35,9 @@ from ...contracts import (
     RunSummary,
     TrajectoryReadModel,
 )
+from ...contracts.run_operations import RunOperationBusy
 from ..adapters.runtime_store import SQLiteInvestigationRuntimeStore
+from ..adapters.checkpointing import LifecycleStopEvent
 from ..ports.execution import CaseResolver, EventSink, ExecutionPort
 from .trajectory import build_trajectory
 
@@ -105,6 +108,10 @@ _PHASE_TO_NODE = {
 
 _FORBIDDEN_DETAIL_KEYS = {
     "apikey",
+    "accesstoken",
+    "refreshtoken",
+    "clientsecret",
+    "privatekey",
     "authorization",
     "password",
     "secret",
@@ -112,17 +119,53 @@ _FORBIDDEN_DETAIL_KEYS = {
 }
 
 
-def redact_details(value: Any) -> Any:
-    """Strip credential-shaped keys before anything reaches persistence."""
+_BEARER_VALUE = re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=\-]+")
+_QUOTED_KEY_VALUE = re.compile(
+    r"(?i)(\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|authorization)"
+    r"\b\s*['\"]?\s*[:=]\s*)(['\"])(.*?)\2", re.DOTALL,
+)
+_KEY_VALUE = re.compile(
+    r"(?i)(\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|authorization)"
+    r"\b\s*['\"]?\s*[:=]\s*['\"]?)([^'\"\s,;}]+)"
+)
+_COMMON_API_KEY = re.compile(r"\bsk-[A-Za-z0-9_\-]{8,}\b")
+_PRIVATE_KEY = re.compile(
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)"
+)
+
+
+def redact_details(value: Any, *, sensitive_values: tuple[str, ...] = ()) -> Any:
+    """Remove credentials at the event/audit persistence boundary."""
 
     if isinstance(value, dict):
         return {
-            str(key): redact_details(item)
+            redact_details(str(key), sensitive_values=sensitive_values): redact_details(item, sensitive_values=sensitive_values)
             for key, item in value.items()
             if re.sub(r"[^a-z0-9]", "", str(key).lower()) not in _FORBIDDEN_DETAIL_KEYS
         }
     if isinstance(value, (list, tuple)):
-        return [redact_details(item) for item in value]
+        return [redact_details(item, sensitive_values=sensitive_values) for item in value]
+    if isinstance(value, str):
+        if value.lstrip().startswith(("{", "[")):
+            try:
+                parsed = json.loads(value)
+            except (ValueError, TypeError):
+                pass
+            else:
+                if isinstance(parsed, (dict, list)):
+                    return json.dumps(
+                        redact_details(parsed, sensitive_values=sensitive_values),
+                        ensure_ascii=False,
+                    )
+        result = value
+        for secret in sensitive_values:
+            if secret:
+                result = result.replace(secret, "[已脱敏]")
+        result = _PRIVATE_KEY.sub("[私钥已脱敏]", result)
+        result = _BEARER_VALUE.sub("Bearer [已脱敏]", result)
+        result = _QUOTED_KEY_VALUE.sub(r"\1\2[已脱敏]\2", result)
+        result = _KEY_VALUE.sub(r"\1[已脱敏]", result)
+        return _COMMON_API_KEY.sub("[已脱敏]", result)
     return value
 
 
@@ -136,14 +179,25 @@ class RunServiceConfig:
         tenant_id: str,
         judgment_provider: str = "",
         judgment_model: str = "",
+        report_provider: str = "",
+        report_model: str = "",
         response_provider: str = "",
         response_model: str = "",
+        timeout_seconds: float = 1800.0,
+        sensitive_values: tuple[str, ...] = (),
     ):
+        if timeout_seconds <= 0:
+            raise ValueError("timeout_seconds must be positive")
         self.tenant_id = tenant_id
         self.judgment_provider = judgment_provider
         self.judgment_model = judgment_model
+        self.report_provider = report_provider
+        self.report_model = report_model
         self.response_provider = response_provider
         self.response_model = response_model
+        self.timeout_seconds = timeout_seconds
+        # Runtime-only values; never serialize this configuration into events.
+        self.sensitive_values = tuple(sorted(set(filter(None, sensitive_values)), key=len, reverse=True))
 
 
 class RunService:
@@ -171,7 +225,15 @@ class RunService:
         self._execution_lock = threading.Lock()
         # Tool execution happens on worker threads (create_agent); event
         # emission from those threads must not race the sequence allocation.
-        self._emit_lock = threading.Lock()
+        self._emit_lock = threading.RLock()
+        # Timed-out workers can still be inside a blocking call. Suppress their
+        # later events and results and keep their execution slot until exit.
+        self._active_runs: set[str] = set()
+        self._expired_runs: set[str] = set()
+        self._stop_events: dict[str, threading.Event] = {}
+        self._operation_leases: dict[str, object] = {}
+        self._closing = False
+        self._store_closed = False
 
     # ------------------------------------------------------------------ API
 
@@ -206,10 +268,20 @@ class RunService:
     def replay(self, run_id: str) -> str:
         """Start a fresh run for the same source; the original stays intact."""
 
+        with self._emit_lock:
+            if run_id in self._expired_runs and run_id in self._active_runs:
+                raise RuntimeError("Timed-out run is still stopping; retry after it exits")
+
         metadata = self.runtime_store.get_run_metadata(self.tenant_id, run_id)
         if metadata is None:
             raise KeyError(f"Unknown investigation run: {run_id}")
-        new_run_id = self.start(metadata["dataset_id"], metadata["profile_id"])
+        if metadata.get("dataset_id"):
+            new_run_id = self.start(metadata["dataset_id"], metadata["profile_id"])
+        else:
+            alert = self.runtime_store.get_artifact(self.tenant_id, run_id, "alert_payload")
+            if not isinstance(alert, dict) or not alert:
+                raise ValueError("Cannot replay alert run without its original alert payload")
+            new_run_id = self.start_alert(alert)
         self._audit(
             new_run_id,
             self._required_run(new_run_id).case_id,
@@ -257,6 +329,50 @@ class RunService:
             for run, dataset_id, profile_id in self.runtime_store.list_runs(self.tenant_id)
         ]
 
+    def is_run_active(self, run_id: str) -> bool:
+        """True until the original execution thread has actually exited."""
+        with self._emit_lock:
+            return run_id in self._active_runs
+
+    def reserve_run_operation(self, run_id: str) -> object:
+        """Reserve a run before a checkpoint replay or approval resume."""
+        with self._emit_lock:
+            if self._closing:
+                raise RunOperationBusy("Run service is closing")
+            self._required_run(run_id)
+            if run_id in self._active_runs:
+                raise RunOperationBusy("运行线程仍在执行或停止中，暂不能恢复检查点")
+            token = object()
+            self._active_runs.add(run_id)
+            self._operation_leases[run_id] = token
+            return token
+
+    def release_run_operation(self, run_id: str, token: object) -> None:
+        with self._emit_lock:
+            if self._operation_leases.get(run_id) is not token:
+                return
+            del self._operation_leases[run_id]
+            self._active_runs.discard(run_id)
+            if self._closing and not self._active_runs and not self._store_closed:
+                self.runtime_store.close()
+                self._store_closed = True
+
+    def execute_run_operation(self, run_id: str, token: object, callback):
+        # Never hold the event lock while waiting for the execution lock.
+        with self._execution_lock:
+            with self._emit_lock:
+                if self._operation_leases.get(run_id) is not token:
+                    raise RuntimeError("运行操作租约已失效")
+            return callback()
+
+    def emit_debug(self, run_id: str, token: object, kind: str, message: str,
+                   details: dict[str, Any] | None = None) -> None:
+        with self._emit_lock:
+            # The original timed-out generation stays expired. Only callbacks
+            # from the currently reserved debug generation may append events.
+            if self._operation_leases.get(run_id) is token:
+                self._emit_locked(run_id, kind, message, details, debug=True)
+
     def get_investigation(self, run_id: str) -> InvestigationRunReadModel | None:
         run = self.runtime_store.get_run(self.tenant_id, run_id)
         if run is None:
@@ -284,6 +400,9 @@ class RunService:
                 else None
             ),
         )
+
+    def get_trace_event(self, run_id: str, sequence: int) -> OperationalEvent | None:
+        return self.runtime_store.get_operational_event(self.tenant_id, run_id, sequence)
 
     def get_trajectory(self, run_id: str) -> TrajectoryReadModel | None:
         run = self.runtime_store.get_run(self.tenant_id, run_id)
@@ -400,7 +519,13 @@ class RunService:
         return matched
 
     def close(self) -> None:
-        self.runtime_store.close()
+        # A timed-out worker may still use the store. Defer closing until all
+        # already-launched workers have exited rather than closing beneath it.
+        with self._emit_lock:
+            self._closing = True
+            if not self._active_runs and not self._store_closed:
+                self.runtime_store.close()
+                self._store_closed = True
 
     # -------------------------------------------------------------- internals
 
@@ -408,6 +533,12 @@ class RunService:
         return f"ai-{uuid.uuid4().hex[:12]}"
 
     def _launch(self, request: RunExecutionRequest) -> str:
+        with self._emit_lock:
+            if self._closing:
+                raise RuntimeError("Run service is closing")
+            return self._launch_locked(request)
+
+    def _launch_locked(self, request: RunExecutionRequest) -> str:
         run = InvestigationRun(
             tenant_id=self.tenant_id,
             case_id=request.case_id,
@@ -437,6 +568,8 @@ class RunService:
             request.run_id,
             result_summary="已创建调查运行",
         )
+        self._active_runs.add(request.run_id)
+        self._stop_events[request.run_id] = LifecycleStopEvent(self._emit_lock)
         threading.Thread(
             target=self._execute,
             args=(request,),
@@ -446,8 +579,16 @@ class RunService:
         return request.run_id
 
     def _execute(self, request: RunExecutionRequest) -> None:
-        with self._execution_lock:
-            self._execute_locked(request)
+        try:
+            with self._execution_lock:
+                self._execute_locked(request)
+        finally:
+            with self._emit_lock:
+                self._active_runs.discard(request.run_id)
+                self._stop_events.pop(request.run_id, None)
+                if self._closing and not self._active_runs and not self._store_closed:
+                    self.runtime_store.close()
+                    self._store_closed = True
 
     def _execute_locked(self, request: RunExecutionRequest) -> None:
         run = self._required_run(request.run_id).model_copy(
@@ -456,14 +597,34 @@ class RunService:
         self.runtime_store.update_run(run)
         self._emit(request.run_id, "run", "正在初始化 AI 调查运行")
 
+        timer = threading.Timer(self.config.timeout_seconds, self._expire, args=(request.run_id,))
+        timer.daemon = True
+        timer.start()
+
         def emit(kind: str, message: str, details: dict[str, Any] | None = None) -> None:
             self._emit(request.run_id, kind, message, details)
 
         try:
-            outcome = self.execution.execute(request, emit=emit)
+            execute_with_stop = getattr(self.execution, "execute_with_stop", None)
+            if callable(execute_with_stop):
+                outcome = execute_with_stop(
+                    request, emit=emit, stop_event=self._stop_events[request.run_id]
+                )
+            else:
+                outcome = self.execution.execute(request, emit=emit)
         except Exception as error:
-            self._fail(request.run_id, error)
+            with self._emit_lock:
+                timer.cancel()
+                if request.run_id not in self._expired_runs:
+                    self._fail(request.run_id, error)
             return
+        with self._emit_lock:
+            timer.cancel()
+            if request.run_id in self._expired_runs:
+                return
+            self._publish_outcome(request, outcome)
+
+    def _publish_outcome(self, request: RunExecutionRequest, outcome: Any) -> None:
         for artifact_type, payload in outcome.artifacts.items():
             self.runtime_store.put_artifact(
                 self.tenant_id, request.run_id, artifact_type, payload
@@ -501,6 +662,27 @@ class RunService:
             result_summary=outcome.result_summary or "调查报告与处置建议已发布",
         )
         self._emit(request.run_id, "complete", "AI 研判与处置建议已完成")
+
+    def _expire(self, run_id: str) -> None:
+        with self._emit_lock:
+            if self._store_closed or run_id not in self._active_runs:
+                return
+            current = self._required_run(run_id)
+            if current.status != "running":
+                return
+            self._expired_runs.add(run_id)
+            self._stop_events[run_id].set()
+            failed = current.model_copy(update={
+                "status": "failed", "stage": "error",
+                "completed_at": datetime.now(timezone.utc),
+                "error_type": "InvestigationTimeout",
+            })
+            self.runtime_store.update_run(failed)
+            self._audit(run_id, failed.case_id, "run_timed_out", "investigation_run", run_id,
+                        result_summary="调查运行超时；后台调用可能仍在退出")
+            self._emit_locked(run_id, "error", "调查运行超时，后台调用可能仍在退出", {
+                "error_type": "InvestigationTimeout", "timeout_seconds": self.config.timeout_seconds,
+            })
 
     def _fail(self, run_id: str, error: Exception) -> None:
         import traceback
@@ -562,7 +744,8 @@ class RunService:
         details: dict[str, Any] | None = None,
     ) -> None:
         with self._emit_lock:
-            self._emit_locked(run_id, kind, message, details)
+            if run_id not in self._expired_runs:
+                self._emit_locked(run_id, kind, message, details)
 
     def _emit_locked(
         self,
@@ -570,14 +753,17 @@ class RunService:
         kind: str,
         message: str,
         details: dict[str, Any] | None = None,
+        *,
+        debug: bool = False,
     ) -> None:
         run = self._required_run(run_id)
         stage = _STAGE_BY_KIND.get(kind, run.stage)
-        if stage != run.stage:
+        if not debug and stage != run.stage:
             run = run.model_copy(update={"stage": stage})
             self.runtime_store.update_run(run)
         sequence = self.runtime_store.next_operational_sequence(self.tenant_id, run_id)
-        safe_details = redact_details(details or {})
+        safe_details = redact_details(details or {}, sensitive_values=self.config.sensitive_values)
+        safe_message = redact_details(message, sensitive_values=self.config.sensitive_values)
         duration_ms = safe_details.pop("duration_ms", None)
         token_usage = safe_details.pop("token_usage", {})
         retry_count = safe_details.pop("retry_count", 0)
@@ -591,8 +777,10 @@ class RunService:
         )
         event_type = _EVENT_TYPE.get(kind, "run")
         if event_type == "model":
-            if kind == "response":
+            if kind == "response" or phase == "response_advisory":
                 provider, model = self.config.response_provider, self.config.response_model
+            elif phase == "judgment_report":
+                provider, model = self.config.report_provider, self.config.report_model
             else:
                 provider, model = self.config.judgment_provider, self.config.judgment_model
             safe_details = {
@@ -600,7 +788,10 @@ class RunService:
                 "provider": provider or "openai-compatible",
                 "model": model or "not-configured",
                 "prompt_version": (
-                    "response-advisory/1.0" if kind == "response" else "judgment/1.0"
+                    safe_details.get("prompt_version") or (
+                        "response-advisory/1.0" if kind == "response" or phase == "response_advisory"
+                        else None if phase == "judgment_report" else "judgment/1.0"
+                    )
                 ),
             }
         event = OperationalEvent(
@@ -616,11 +807,11 @@ class RunService:
             duration_ms=duration_ms,
             token_usage=token_usage,
             retry_count=retry_count,
-            details={"kind": kind, "message": message, **safe_details},
+            details={"kind": kind, "message": safe_message, **safe_details},
             correlation_id=run.graph_thread_id or run_id,
         )
         self.runtime_store.append_operational_event(event)
-        if kind in {"tool", "report", "approval", "knowledge"}:
+        if not debug and kind in {"tool", "report", "approval", "knowledge"}:
             action = {
                 "tool": "tool_invoked",
                 "report": "report_published",
@@ -676,10 +867,10 @@ class RunService:
                 sequence=sequence,
                 action=action,
                 resource_type=resource_type,
-                resource_ref=resource_ref,
-                scope_snapshot=redact_details(scope_snapshot or {}),
-                input_refs=input_refs or [],
-                result_summary=result_summary,
+                resource_ref=redact_details(resource_ref, sensitive_values=self.config.sensitive_values),
+                scope_snapshot=redact_details(scope_snapshot or {}, sensitive_values=self.config.sensitive_values),
+                input_refs=redact_details(input_refs or [], sensitive_values=self.config.sensitive_values),
+                result_summary=redact_details(result_summary, sensitive_values=self.config.sensitive_values),
                 correlation_id=(run.graph_thread_id if run else None) or run_id,
             )
         )

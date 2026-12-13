@@ -6,6 +6,7 @@ import threading
 import time
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from threat_agent.bootstrap.settings import AppSettings
@@ -74,7 +75,7 @@ def _await_status(service: RunService, run_id: str, status: str, timeout: float 
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         run = service.runtime_store.get_run(TENANT, run_id)
-        if run.status == status:
+        if run.status == status and (status != "awaiting_approval" or not service.is_run_active(run_id)):
             return run
         time.sleep(0.02)
     raise AssertionError(f"run never reached {status}")
@@ -164,6 +165,59 @@ def test_approval_service_four_state_decisions_audited_and_completed(tmp_path: P
         except ValueError:
             pass
     finally:
+        service.close()
+
+
+def test_approval_and_debug_cannot_resume_same_checkpoint_concurrently(tmp_path: Path):
+    from threat_agent.case_management import DebugService
+
+    entered, release, finished = threading.Event(), threading.Event(), threading.Event()
+
+    class BlockingApproval(RecordingApprovalPort):
+        def resume_approval(self, request, **kwargs):
+            entered.set()
+            assert release.wait(3)
+            return super().resume_approval(request, **kwargs)
+
+    service = _service(tmp_path, PendingApprovalExecution())
+    port = BlockingApproval()
+    approval = ApprovalService(tenant_id=TENANT, approvals=port,
+                               runtime_store=service.runtime_store, run_service=service)
+    debug = DebugService(tenant_id=TENANT, checkpoints=None,
+                         runtime_store=service.runtime_store, run_service=service)
+    errors = []
+    thread = None
+    try:
+        run_id = service.start("dataset-a", "profile-l3")
+        _await_status(service, run_id, "awaiting_approval")
+        deadline = time.monotonic() + 2
+        while service.is_run_active(run_id) and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+        def decide():
+            try:
+                approval.decide(run_id, ApprovalDecision(decision="accept", decided_by="a"))
+            except Exception as error:
+                errors.append(error)
+            finally:
+                finished.set()
+
+        thread = threading.Thread(target=decide)
+        thread.start()
+        assert entered.wait(2)
+        with pytest.raises(RuntimeError, match="运行线程仍在执行"):
+            debug.start_resume(run_id, "cp")
+        with pytest.raises(RuntimeError, match="运行线程仍在执行"):
+            approval.decide(run_id, ApprovalDecision(decision="accept", decided_by="b"))
+        release.set()
+        assert finished.wait(2)
+        assert not errors
+        assert len(port.calls) == 1
+        assert service.runtime_store.get_run(TENANT, run_id).status == "completed"
+    finally:
+        release.set()
+        if thread is not None:
+            thread.join(timeout=3)
         service.close()
 
 

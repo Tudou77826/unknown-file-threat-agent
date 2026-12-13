@@ -19,6 +19,7 @@ def build_judgment_result(
             for ref in result.evidence_references
         }
     )
+    report = state.investigation_report
     return JudgmentResult(
         tenant_id=tenant_id,
         case_id=state.case_id,
@@ -26,10 +27,12 @@ def build_judgment_result(
         verdict=state.verdict,
         evidence_refs=evidence_refs,
         asserted_host_refs=list(state.scope.host_ids),
-        limitations=list(state.verdict.limitations),
+        limitations=list(dict.fromkeys([*state.verdict.limitations, *(report.limitations if report else [])])),
+        counter_evidence=[item.model_dump(mode="json") for item in report.counter_evidence] if report else [],
+        unresolved_questions=list(report.unresolved_questions) if report else [],
         publication_status=(
-            state.investigation_report.publication_status
-            if state.investigation_report is not None
+            report.publication_status
+            if report is not None
             else "grounded"
         ),
     )

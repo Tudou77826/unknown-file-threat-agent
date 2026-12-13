@@ -5,6 +5,7 @@ from .ports.situational_awareness import SituationalAwarenessDataPort
 from .adapters.situational_awareness import SituationalAwarenessDataAdapter
 from .adapters.reference_store import SQLiteReferenceDataStore
 from .adapters.activity_store import SQLiteActivityStore
+from .adapters.alert_store import SQLiteAlertStore
 from .adapters.parsers import ReferenceEventParser, VendorEnvelopeParser
 from .application.ingestion import BatchIngestionService
 from .ports.ingestion import ActivityIngestionStore, SourceParser
@@ -32,6 +33,7 @@ __all__ = [
     "ReferenceEventParser",
     "SourceParser",
     "SQLiteActivityStore",
+    "SQLiteAlertStore",
     "VendorEnvelopeParser",
     "SQLiteActivityQueryAdapter",
     "SQLiteInvestigationDataAdapter",

@@ -143,6 +143,14 @@ class SQLiteInvestigationRuntimeStore:
                  event.resource_type, event.resource_ref, event.model_dump_json()),
             )
 
+    def get_operational_event(self, tenant_id: str, run_id: str, sequence: int) -> OperationalEvent | None:
+        with self._lock:
+            row = self.connection.execute(
+                "SELECT payload_json FROM operational_events WHERE tenant_id=? AND run_id=? AND sequence=?",
+                (tenant_id, run_id, sequence),
+            ).fetchone()
+        return OperationalEvent.model_validate_json(row["payload_json"]) if row else None
+
     def list_operational_events(self, tenant_id: str, run_id: str) -> list[OperationalEvent]:
         with self._lock:
             rows = self.connection.execute(

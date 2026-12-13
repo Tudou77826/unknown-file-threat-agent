@@ -11,15 +11,18 @@ from ...contracts import (
     AuthenticationActivitiesInput,
     CalculateActivityMetricsInput,
     ExploreEntityInput,
+    ExtensionActivitiesInput,
     FileActivitiesInput,
     GetRawRecordsInput,
     NetworkActivitiesInput,
     PackageActivitiesInput,
     ProcessActivitiesInput,
+    SearchEntitiesInput,
     ServiceActivitiesInput,
     SocketActivitiesInput,
 )
 from ...shared import StrictModel
+from ...contracts.situational_awareness import SearchAlertsInput
 from ...shared.llm import invoke_llm
 from ...shared.tokenizer import estimate_messages_tokens
 from ..domain.models import (
@@ -28,6 +31,7 @@ from ..domain.models import (
     InvestigationAction,
     InvestigationState,
 )
+from .report_validation import BEHAVIOR_JUDGMENT_RULE
 from .native_tool_calling import (
     FinishInvestigationInput,
     build_native_tools,
@@ -42,8 +46,8 @@ class DataToolSelection(StrictModel):
     action: Literal[
         "query_process_activities", "query_network_activities", "query_socket_activities",
         "query_file_activities", "query_service_activities", "query_package_activities",
-        "query_asset_activities", "query_authentication_activities", "explore_entity",
-        "get_raw_records", "calculate_activity_metrics", "finish_investigation",
+        "query_asset_activities", "query_authentication_activities", "query_extension_activities", "search_entities", "explore_entity",
+        "get_raw_records", "calculate_activity_metrics", "query_related_alerts", "finish_investigation",
     ]
     objective: str = Field(default="执行下一步受控数据调查", min_length=10)
     arguments: dict[str, Any] = Field(default_factory=dict)
@@ -70,10 +74,10 @@ _TOOL_TO_ACTIVITY_TYPE = {
     "query_package_activities": "package",
     "query_asset_activities": "asset",
     "query_authentication_activities": "authentication",
+    "query_extension_activities": "extension",
 }
 
-# Authorized permission domain -> the concrete activity_types it covers. Used
-# to derive "unqueried" domains in the progress projection.
+# Domain -> activity types for the investigation progress projection.
 _DOMAIN_TO_ACTIVITY_TYPES = {
     "process": ["process"],
     "network": ["network", "socket"],
@@ -81,6 +85,7 @@ _DOMAIN_TO_ACTIVITY_TYPES = {
     "persistence": ["service"],
     "reputation": ["package", "asset"],
     "authentication": ["authentication"],
+    "extension": ["extension"],
 }
 
 _COMPACTION_SYSTEM_PROMPT = (
@@ -95,25 +100,40 @@ _COMPACTION_SYSTEM_PROMPT = (
 # Model-facing tool catalog: (name, args_schema, description). Shared by the
 # non-executing planner catalog and by executing gateway bindings.
 TOOL_DEFINITIONS = [
+    ("query_related_alerts", SearchAlertsInput,
+     "查询安全告警线索。可按主机或时间过滤、分页；省略条件则不限制。"
+     "返回的告警为待验证线索，不能直接作为已证实证据或结论。"),
     ("query_process_activities", ProcessActivitiesInput,
      "查询进程活动：进程创建/执行/终止、父子关系、可执行文件与命令行。"),
     ("query_network_activities", NetworkActivitiesInput,
-     "查询网络活动：进程发起/接受的连接、目标端点和协议。"),
+     "查询网络活动：进程发起/接受的连接、目标端点和协议。时间可省略；按进程筛选时可查看其跨天活动。"),
     ("query_socket_activities", SocketActivitiesInput,
      "查询 socket 活动：进程的收发字节与 socket 会话。"),
     ("query_file_activities", FileActivitiesInput,
-     "查询文件活动：创建、写入、重命名、删除、执行和读取。"),
+     "查询文件活动：创建、写入、重命名、删除、执行和读取；支持按 file_refs 等过滤，"
+     "不直接按路径或哈希过滤。可先搜索文件实体获取引用，再按该引用查询。"),
     ("query_service_activities", ServiceActivitiesInput,
      "查询服务活动：systemd 等服务的定义、启用、启动与停止。"),
     ("query_package_activities", PackageActivitiesInput,
-     "查询软件包活动：包归属、安装、签名与文件关联。"),
+     "核对软件安装、升级、卸载等实际变更。包归属和签名记录不表示本次执行的行为。"),
     ("query_authentication_activities", AuthenticationActivitiesInput,
      "查询登录与账号会话事件：登入尝试（成功/失败）、su/sudo 切换账号的会话记录。"
      "公钥/账号持久化类调查的关键半事实——'凭据被真实使用'由此证实。"),
     ("query_asset_activities", AssetActivitiesInput,
-     "查询资产活动：主机环境、业务关键度、负责人与批准上下文。"),
+     "查询资产活动：主机环境、业务关键度、负责人和维护任务的批准上下文。"
+     "可按相关账号等 entity_refs 查找关联记录；同时设置 host_refs 与 entity_refs 时，"
+     "只返回同时满足两者的记录。查询同账号跨主机的维护记录时可省略 host_refs。"),
+    ("query_extension_activities", ExtensionActivitiesInput,
+     "查询其他类型的扩展活动，可包含应用会话、请求响应、维护任务及来源特有记录，可按主机、实体或时间过滤。扩展类型是完整标识且为精确匹配；"
+     "不认识具体标识时不要猜测 extension_schemas，先省略该字段查询并查看结果中的 extension_schema。"),
+    ("search_entities", SearchEntitiesInput,
+     "按实体类型或关键词查找主机、文件、进程、账号和网络端点等；返回实体引用，可继续探索关系及来源记录。"),
     ("explore_entity", ExploreEntityInput,
-     "读取一个平台实体的身份、已解析/候选关系及时间线。entity_ref 必须来自案件或先前工具结果。"),
+     "读取实体身份、关系、来源活动和资料，并返回其他来源中同名标识的候选线索。"
+     "资料未必带有观测时间，不能当作活动证据引用。"
+     "相关告警按主机标识匹配，只是待核实线索。"
+     "候选不是已确认的同一实体，可使用其 alias_ref 查询对应来源后再判断；"
+     "候选未列完时使用 candidate_cursor 翻页。"),
     ("get_raw_records", GetRawRecordsInput,
      "读取本次运行中已返回活动对应的原始记录。"),
     ("calculate_activity_metrics", CalculateActivityMetricsInput,
@@ -122,6 +142,29 @@ TOOL_DEFINITIONS = [
      "现有证据足以形成结论、继续查询没有信息增益或预算将耗尽时，结束调查并生成报告。"),
 ]
 
+TOOL_EXAMPLES = {
+    "query_related_alerts": {"host_refs": ["host-a"], "limit": 20},
+    "query_process_activities": {"host_refs": ["host-a"], "operations": ["execute"]},
+    "query_network_activities": {"host_refs": ["host-a"], "protocols": ["tcp"]},
+    "query_socket_activities": {"host_refs": ["host-a"]},
+    "query_file_activities": {"host_refs": ["host-a"], "operations": ["write"]},
+    "query_service_activities": {"host_refs": ["host-a"], "operations": ["start"]},
+    "query_package_activities": {"host_refs": ["host-a"]},
+    "query_authentication_activities": {"host_refs": ["host-a"], "results": ["failure"]},
+    "query_asset_activities": {"entity_refs": ["<复制已查询到的账号实体引用>"]},
+    "query_extension_activities": {"host_refs": ["host-a"]},
+    "search_entities": {"text": "host-a", "entity_type": "host", "limit": 20},
+    "explore_entity": {"entity_ref": "<复制已查询到的实体引用>"},
+    "get_raw_records": {"activity_refs": ["<复制活动查询结果的 activity_id>"]},
+    "calculate_activity_metrics": {"operation": "connection_pattern", "activity_refs": ["<复制活动查询结果的 activity_id>"]},
+    "finish_investigation": {"objective": "现有证据已足够，结束调查并说明未确认事项"},
+}
+
+
+def describe_investigation_tool(name: str, description: str) -> str:
+    example = json.dumps(TOOL_EXAMPLES[name], ensure_ascii=False)
+    return description + " 参数示例：" + example + "；示例中的标识需替换为实际数据。"
+
 
 def investigation_tools() -> list:
     """Return the exact schemas registered with the chat model.
@@ -129,31 +172,46 @@ def investigation_tools() -> list:
     Query tools are split by activity domain: each tool's name fixes the
     domain, and its schema exposes only that domain's fields.
     """
-    return build_native_tools(TOOL_DEFINITIONS)
+    return build_native_tools([
+        (name, schema, describe_investigation_tool(name, description))
+        for name, schema, description in TOOL_DEFINITIONS
+    ])
 
 
 # Shared investigation planner system prompt.  The formal create_agent-based
 # middleware runtime is its production consumer; the native planner only
 # remains for low-level migration and regression coverage.
-PLANNER_SYSTEM_PROMPT = (
+PLANNER_SYSTEM_PROMPT = BEHAVIOR_JUDGMENT_RULE + (
     "你是未知文件安全调查的取证规划器。根据案件证据和历次工具返回，规划下一步调查动作，"
     "可以一次规划多个工具调用（按顺序执行）。"
     "工具参数必须严格遵循已注册 JSON Schema，不要自行创造字段。"
     "不需要的过滤字段直接省略，不要填写 \"null\"、\"none\" 或空字符串。"
-    "租户、案件、run_id 和授权 Scope 由系统注入，不得作为工具参数提交。"
-    "调查边界固定为唯一告警主机的本机数据：没有跨主机查询工具，"
-    "发现涉及其他主机的线索时不要尝试查询目标主机，继续完成本机取证，"
-    "跨主机线索留给最终报告作为未解决问题或限制记录。"
+    "案件和 run_id 由系统注入，不得作为工具参数提交。"
+    "可根据调查线索查询其他主机及更早或更晚的数据；案件初始主机与时间只是调查起点。"
     "空结果只代表该次查询在执行边界内返回零条，不能据此断言行为没有发生。"
     "候选关系只能用于继续调查，不能当作已确认事实。"
-    "host_refs 必须使用 authorized_scope.host_ids 中的原始值，例如 server-01，不要添加 host: 前缀。"
-    "explore_entity 只接受先前数据工具结果中出现的平台 entity_id，不要直接使用案件实体 ID。"
+    "不清楚实体引用时可先用 search_entities 搜索，再用 explore_entity 查看其关系和来源活动。"
+    "告警中的文件哈希或路径不是文件实体引用；不要将哈希或路径自行拼成 file_ref，"
+    "应先从搜索或已返回活动中取得引用，或省略 file_refs 查询并根据返回字段核对文件。"
+    "必须根据实际返回内容区分非空与空结果；摘要有截断提示时，可用更小 limit 重查并翻页，不得把未展示部分当作已核实。"
+    "涉及活动归因或因果时，核对进程实例、父子关系、会话和时间等直接关联；相同主机或时间接近本身不能证明同一进程或远端指令。"
+    "对持续运行的服务或进程，初次执行附近的短时间窗不足以覆盖其后续活动；有查询能力且仍有调查预算时，沿已识别的实例检索更早和更晚的相关活动。"
+    "如果告警发现时刻晚于文件或服务首次出现，部署当天的活动不足以覆盖发现前的后续行为；"
+    "可对已识别的进程或服务省略时间过滤查询，或分段查询直至告警发现时刻，并按返回的游标翻页。"
+    "未覆盖到发现时刻的后续活动仍是调查缺口，不能仅因早期时段结果有限就认为后续没有信息。"
+    "如判断依赖通信内容或远端请求，按需查找可用的应用会话或来源记录；未查到内容时不能把时间吻合写成已确认的指令响应。"
+    "涉及服务配置、认证、维护或应用会话等上下文时，可按需查询对应领域及扩展活动，并考虑可用的正常行为和反证；未查询的批准或基线保持未知。"
+    "涉及可能属于正常维护的账号、部署或服务时，若工具和预算允许，应检索与该账号关联的维护任务及其他主机活动，"
+    "比较批准目标、来源、时间和实际行为；若无法查询，保留授权情况未知。成功认证本身不证明行为获授权。"
+    "结束前检查是否仍存在可能改变结论的合理解释，以及可查询的反证；对仅查了单主机的审批空结果，考虑同账号或其他主机的相关上下文，不能扩大空结果范围。"
+    "host_refs 使用数据层返回的主机原始值，例如 server-01，不要添加 host: 前缀。"
     "get_raw_records 和 calculate_activity_metrics 的参数只能引用本次运行中活动查询返回的活动 ID；"
     "案件上下文里的实体 ID（例如上游上报的进程链）属于线索而非证据，直接引用会被边界拒绝——"
     "需要查看某个进程的原始记录或统计时，先用 query_process_activities 等查询取得活动 ID 再引用它们。"
-    "必须逐字复制工具返回中的 evidence_ids，禁止按命名规律自行构造或推测 ID；"
+    "必须逐字复制工具返回的 activities[].activity_id，证据引用列表中的引用不是活动 ID，"
+    "不能用于上述活动 ID 参数；禁止按命名规律自行构造或推测 ID。"
     "被拒绝时阅读拒绝原因并更换查询方式，不要重复同一次调用。"
-    "当进一步查询没有信息增益时调用 finish_investigation。"
+    "当证据足够、进一步查询没有信息增益或预算将尽时，可直接结束调查并说明尚未确认的内容。"
 )
 
 
@@ -211,7 +269,7 @@ class StructuredDataToolPlanner:
         # within a single investigation run.
         self._compaction_summary = ""
         self._replay_from = 0
-        self.system_prompt = PLANNER_SYSTEM_PROMPT
+        self.system_prompt = PLANNER_SYSTEM_PROMPT + "需要结束时调用 finish_investigation。"
 
     def plan(self, state: InvestigationState) -> list[InvestigationAction]:
         messages = self._messages(state)
@@ -252,9 +310,10 @@ class StructuredDataToolPlanner:
             return [self._finish(state, "模型未请求新的数据工具，使用现有调查结果生成研判报告")]
 
         data_tool_names = {
+            "query_related_alerts",
             "query_process_activities", "query_network_activities", "query_socket_activities",
             "query_file_activities", "query_service_activities", "query_package_activities",
-            "query_asset_activities", "query_authentication_activities", "explore_entity",
+            "query_asset_activities", "query_authentication_activities", "query_extension_activities", "search_entities", "explore_entity",
             "get_raw_records", "calculate_activity_metrics",
         }
         actions: list[InvestigationAction] = []
@@ -314,7 +373,7 @@ class StructuredDataToolPlanner:
         """Byte-stable case context: no budget/round/progress fields."""
         return {
             "case_id": state.case_id,
-            "authorized_scope": state.scope.model_dump(mode="json"),
+            "initial_case_scope": state.scope.model_dump(mode="json"),
             "entities": [item.model_dump(mode="json") for item in state.entities],
             "claims": [item.model_dump(mode="json") for item in state.claims],
         }
@@ -451,10 +510,8 @@ class StructuredDataToolPlanner:
                         bucket["resolved"] += len(result.get("resolved_relations") or [])
                         bucket["candidate"] += len(result.get("candidate_relations") or [])
 
-        all_authorized: list[str] = []
-        for domain in state.scope.allowed_domains:
-            all_authorized.extend(_DOMAIN_TO_ACTIVITY_TYPES.get(domain, [domain]))
-        unqueried = sorted(set(all_authorized) - set(queried))
+        all_supported = {item for values in _DOMAIN_TO_ACTIVITY_TYPES.values() for item in values}
+        unqueried = sorted(all_supported - set(queried))
 
         return {
             "round": state.budget.iterations_used,
@@ -462,7 +519,7 @@ class StructuredDataToolPlanner:
             "unqueried_domains": unqueried,
             "explored_entities": explored,
             "evidence_refs": len(state.tool_ledger.authorized_activity_refs),
-            "authorized_scope": {
+            "initial_case_scope": {
                 "host_ids": state.scope.host_ids,
                 "allowed_domains": state.scope.allowed_domains,
             },
@@ -483,6 +540,7 @@ class StructuredDataToolPlanner:
     @staticmethod
     def _objective(name: str) -> str:
         return {
+            "query_related_alerts": "查询关联告警并获取待验证的调查线索",
             "query_process_activities": "查询进程活动并获取可引用数据对象",
             "query_network_activities": "查询网络活动并获取可引用数据对象",
             "query_socket_activities": "查询 socket 活动并获取可引用数据对象",
@@ -490,6 +548,9 @@ class StructuredDataToolPlanner:
             "query_service_activities": "查询服务活动并获取可引用数据对象",
             "query_package_activities": "查询软件包活动并获取可引用数据对象",
             "query_asset_activities": "查询资产活动并获取可引用数据对象",
+            "query_authentication_activities": "查询认证活动并获取可引用数据对象",
+            "query_extension_activities": "查询扩展活动并获取可引用数据对象",
+            "search_entities": "查找安全实体及其来源引用",
             "explore_entity": "沿已知实体身份和关系继续调查关联活动与上下文",
             "get_raw_records": "读取已授权活动对应的原始记录以核对关键字段",
             "calculate_activity_metrics": "对已授权活动执行确定性计算以验证行为模式",

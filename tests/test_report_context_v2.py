@@ -165,7 +165,9 @@ def test_v2_input_is_background_cards_tail_and_catalog():
 
     # Case background replaces nothing — it is added context.
     assert context["case_background"]["case_input"]["File_id"] == "file-a"
-    assert context["case_background"]["authorized_scope"]["host_ids"] == ["host-1"]
+    assert context["case_background"]["initial_case_scope"]["host_ids"] == ["host-1"]
+    assert any("not a limit on investigation" in item for item in context["instructions"])
+    assert not any("cross-host leads are out of investigation scope" in item for item in context["instructions"])
 
     # All archive cards ride along with their deterministic appendix.
     assert len(context["archive_cards"]) == 1

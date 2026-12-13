@@ -28,12 +28,21 @@ class CandidateVerdict(StrictModel):
     limitations: list[str] = Field(default_factory=list)
 
 
+class JudgmentCounterEvidence(StrictModel):
+    statement_id: str = Field(min_length=1)
+    text: str = Field(min_length=1)
+    supporting_refs: list[str] = Field(default_factory=list)
+    limitations: list[str] = Field(default_factory=list)
+
+
 class JudgmentResult(ContractModel):
     verdict: CandidateVerdict
     evidence_refs: list[str] = Field(default_factory=list)
     asserted_host_refs: list[str] = Field(default_factory=list)
     coverage: dict[str, Coverage] = Field(default_factory=dict)
     limitations: list[str] = Field(default_factory=list)
+    counter_evidence: list[JudgmentCounterEvidence] = Field(default_factory=list)
+    unresolved_questions: list[str] = Field(default_factory=list)
     # Mirrors the published report's publication_status so downstream
     # consumers (response advisory, presentation) never parse limitation text.
     publication_status: Literal["grounded", "fallback"] = "grounded"

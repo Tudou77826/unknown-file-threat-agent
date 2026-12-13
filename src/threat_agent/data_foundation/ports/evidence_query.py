@@ -1,8 +1,7 @@
 from __future__ import annotations
 
 
-class DataAccessError(ValueError):
-    """Raised when a query violates its explicit data-access context."""
+from ...shared.errors import AmbiguousEntityReference, DataAccessError
 
 
 class UnsupportedDataQuery(DataAccessError):

@@ -18,6 +18,17 @@ class ReportStatement(StrictModel):
     limitations: list[str] = Field(default_factory=list)
 
 
+AttackChainStepStatus = Literal["observed", "inferred", "missing", "benign_explained"]
+
+
+class AttackChainStep(StrictModel):
+    step_id: str = Field(min_length=1)
+    stage: str = Field(min_length=1)
+    status: AttackChainStepStatus
+    summary: str = Field(min_length=1)
+    supporting_refs: list[str] = Field(default_factory=list)
+
+
 ReportPublicationStatus = Literal["grounded", "fallback"]
 
 
@@ -34,6 +45,7 @@ class InvestigationReport(ContractModel):
     executive_summary: str = Field(min_length=1)
     current_situation: list[ReportStatement] = Field(default_factory=list)
     affected_scope: list[ReportStatement] = Field(default_factory=list)
+    attack_chain: list[AttackChainStep] = Field(default_factory=list)
     key_evidence: list[ReportStatement] = Field(default_factory=list)
     supporting_evidence_refs: list[str] = Field(default_factory=list)
     counter_evidence: list[ReportStatement] = Field(default_factory=list)

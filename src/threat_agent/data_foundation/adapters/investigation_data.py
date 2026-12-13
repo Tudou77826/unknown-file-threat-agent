@@ -105,7 +105,7 @@ class SQLiteInvestigationDataAdapter:
             if not refs.intersection(query.entity_refs):
                 continue
             activity_host = getattr(activity, "host_ref", None)
-            if activity_host is not None and activity_host not in query.host_refs:
+            if query.host_refs and activity_host is not None and activity_host not in query.host_refs:
                 continue
             if query.start_time is not None and activity.observed_at < query.start_time:
                 continue

@@ -110,10 +110,9 @@ def publish_investigation_report(
 class JudgmentGraph:
     """LangGraph runtime for the data-tool driven AI judgment loop.
 
-    The investigation boundary is single-host: the tenant and run identity are
-    server-side constructor facts (injected by bootstrap), never taken from the
-    alert payload, and every data tool call flows through the gateway's
-    ``InvestigationBoundaryPort``.
+    Run identity is injected by bootstrap, never taken from the alert payload.
+    Data tools flow through the gateway's ``InvestigationBoundaryPort`` for
+    run identity and evidence provenance checks.
     """
 
     def __init__(

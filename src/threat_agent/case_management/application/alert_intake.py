@@ -16,6 +16,7 @@ from typing import Any, Protocol
 
 from ...contracts import AlertQuery, AuditEvent, QueryPage, Scope, UnknownFileAlert
 from ...data_foundation import DataAccessError, DataQueryFailed, UnsupportedDataQuery
+from ...data_foundation.adapters.global_refs import qualify
 from ...shared.model import StrictModel
 from ..adapters.intake_state import AlertKey, SQLiteIntakeStateStore
 from .intake import derive_case_id
@@ -75,6 +76,11 @@ def map_alert_to_payload(alert: UnknownFileAlert) -> tuple[dict[str, Any] | None
         "File_path": alert.file_path,
         "Sub_asset": alert.host_ref,
         "source": alert.source_system,
+        "alert_context": {
+            "source_record_id": alert.source_record_id,
+            "process_ref": alert.process_ref,
+            "parent_pid": alert.parent_pid,
+        },
     }
     if alert.detected_at is not None:
         millis = int(alert.detected_at.timestamp() * 1000)
@@ -160,7 +166,15 @@ class AlertIntakeConnector:
                 watermark=watermark, error=f"source query failed: {error}",
             )
 
-        keyed = {(alert.source_system, alert.source_record_id): alert for alert in alerts}
+        def source_key(alert: UnknownFileAlert) -> AlertKey:
+            # Existing local keys stay stable. Other source partitions need a
+            # distinct identity even when the source and record ID coincide.
+            source = alert.source_system
+            if alert.tenant_id != tenant:
+                source = qualify(alert.tenant_id, alert.source_system, alert.source_system)
+            return source, alert.source_record_id
+
+        keyed = {source_key(alert): alert for alert in alerts}
         known = self.state.known_keys(tenant, list(keyed))
         pending = sorted(
             (alert for key, alert in keyed.items() if key not in known),
@@ -172,7 +186,7 @@ class AlertIntakeConnector:
         failed: list[str] = []
         latest_success: datetime | None = None
         for alert in pending[: self.config.max_runs_per_poll]:
-            key = (alert.source_system, alert.source_record_id)
+            key = source_key(alert)
             ref = f"{alert.source_system}/{alert.source_record_id}"
             payload, skip_reason = map_alert_to_payload(alert)
             if payload is None:

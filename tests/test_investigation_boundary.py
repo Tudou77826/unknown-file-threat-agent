@@ -116,93 +116,69 @@ def _gateway(store, boundary=None, events=None):
 # Pre-call authorization: host / time / domain / entity / reference codes
 # ---------------------------------------------------------------------------
 
-def test_other_host_is_denied_before_the_data_layer(tmp_path: Path):
+def test_other_host_can_be_queried(tmp_path: Path):
     store = _seed(tmp_path)
     try:
         gateway = _gateway(store)
-        with pytest.raises(BoundaryViolationError) as denial:
-            gateway.invoke(
-                "query_process_activities", {"host_refs": ["host-2"]},
-                _context(), InvestigationToolLedger(),
-            )
-        assert denial.value.code == "host_out_of_scope"
-        assert denial.value.denial.host_refs == ["host-2"]
+        result = gateway.invoke(
+            "query_process_activities", {"host_refs": ["host-2"]},
+            _context(), InvestigationToolLedger(),
+        )
+        assert [item.host_ref for item in result.activities] == ["host-2"]
     finally:
         store.close()
 
 
-def test_time_outside_window_is_denied(tmp_path: Path):
+def test_query_can_specify_time_outside_initial_window(tmp_path: Path):
     store = _seed(tmp_path)
     try:
         gateway = _gateway(store)
-        with pytest.raises(BoundaryViolationError) as denial:
-            gateway.invoke(
-                "query_process_activities",
-                {"start_time": (WINDOW_START - timedelta(hours=1)).isoformat()},
-                _context(), InvestigationToolLedger(),
-            )
-        assert denial.value.code == "time_out_of_scope"
-        # Naive timestamps (no timezone) must deny cleanly instead of raising
-        # a naive/aware TypeError during comparison.
-        with pytest.raises(BoundaryViolationError) as naive_denial:
-            gateway.invoke(
-                "query_process_activities",
-                {"start_time": "2026-04-22T00:00:00"},
-                _context(), InvestigationToolLedger(),
-            )
-        assert naive_denial.value.code == "time_out_of_scope"
+        result = gateway.invoke(
+            "query_process_activities", {"start_time": "2026-04-22T00:00:00"},
+            _context(), InvestigationToolLedger(),
+        )
+        assert {a.host_ref for a in result.activities} == {"host-1", "host-2"}
     finally:
         store.close()
 
 
-def test_domain_not_in_scope_is_denied(tmp_path: Path):
+def test_query_domain_is_not_limited_by_initial_scope(tmp_path: Path):
     store = _seed(tmp_path)
     try:
         gateway = _gateway(store)
-        with pytest.raises(BoundaryViolationError) as denial:
-            gateway.invoke(
-                "query_network_activities", {},
-                _context(allowed_domains=["process"]), InvestigationToolLedger(),
-            )
-        assert denial.value.code == "domain_out_of_scope"
+        result = gateway.invoke(
+            "query_network_activities", {},
+            _context(allowed_domains=["process"]), InvestigationToolLedger(),
+        )
+        assert {a.host_ref for a in result.activities} == {"host-1", "host-2"}
     finally:
         store.close()
 
 
-def test_scope_with_multiple_hosts_is_denied(tmp_path: Path):
+def test_query_can_return_multiple_hosts(tmp_path: Path):
     store = _seed(tmp_path)
     try:
         gateway = _gateway(store)
-        with pytest.raises(BoundaryViolationError) as denial:
-            gateway.invoke(
-                "query_process_activities", {},
-                _context(host_ids=["host-1", "host-2"]), InvestigationToolLedger(),
-            )
-        assert denial.value.code == "single_host_required"
+        result = gateway.invoke(
+            "query_process_activities", {},
+            _context(host_ids=["host-1", "host-2"]), InvestigationToolLedger(),
+        )
+        assert {a.host_ref for a in result.activities} == {"host-1", "host-2"}
     finally:
         store.close()
 
 
-def test_explore_entity_requires_a_run_authorized_entity(tmp_path: Path):
+def test_explore_entity_can_start_from_any_existing_entity(tmp_path: Path):
     store = _seed(tmp_path)
     try:
         gateway = _gateway(store)
         ledger = InvestigationToolLedger()
-        with pytest.raises(BoundaryViolationError) as denial:
-            gateway.invoke(
-                "explore_entity", {"entity_ref": "process:host-2:20:1776914456000"},
-                _context(), ledger,
-            )
-        assert denial.value.code == "entity_not_authorized"
-
-        # The alert-host process becomes explorable only after a query of this
-        # run returned it.
-        gateway.invoke("query_process_activities", {}, _context(), ledger)
         result = gateway.invoke(
-            "explore_entity", {"entity_ref": "process:host-1:10:1776914444000"},
+            "explore_entity", {"entity_ref": "process:host-2:20:1776914456000"},
             _context(), ledger,
         )
         assert result.identity is not None
+        assert any(a.host_ref == "host-2" for a in result.timeline)
     finally:
         store.close()
 
@@ -281,23 +257,20 @@ def test_failed_result_validation_never_reaches_ledger_or_traces(tmp_path: Path)
         store.close()
 
 
-def test_shared_entity_timeline_excludes_other_hosts(tmp_path: Path):
+def test_shared_entity_timeline_includes_other_hosts(tmp_path: Path):
     store = _seed(tmp_path)
     try:
         gateway = _gateway(store)
         ledger = InvestigationToolLedger()
         gateway.invoke("query_network_activities", {}, _context(), ledger)
         result = gateway.invoke("explore_entity", {"entity_ref": ENDPOINT}, _context(), ledger)
-        # Both hosts' processes connect to this endpoint, but the timeline may
-        # only carry alert-host activities.
         hosts = {activity.host_ref for activity in result.timeline}
-        assert hosts <= {"host-1"}
-        # The host-2 relation endpoint is reduced to an identifier-only clue.
-        assert result.out_of_scope_relations, "cross-host relation must surface as a clue"
-        clue = result.out_of_scope_relations[0]
-        assert clue.reason == "host_out_of_scope"
-        clue_payload = clue.model_dump()
-        assert set(clue_payload) == {"relation_id", "other_endpoint_ref", "reason"}
+        assert hosts == {"host-1", "host-2"}
+        assert result.out_of_scope_relations == []
+        all_relations = result.resolved_relations + result.candidate_relations
+        assert all_relations
+        assert all(r.resolution_status == "resolved" for r in result.resolved_relations)
+        assert all(r.resolution_status != "resolved" for r in result.candidate_relations)
     finally:
         store.close()
 
@@ -473,23 +446,14 @@ def test_intake_rejects_multi_host_and_missing_host():
     assert "host:host-1" in state.tool_ledger.authorized_entity_refs
 
 
-def test_lookback_window_is_configurable():
+def test_intake_does_not_set_a_case_time_limit():
     raw = {
         "File_hash": "a" * 64, "File_path": "/tmp/a", "Sub_asset": "host-1",
         "discovery_time": 1776914444221,
     }
     default_state = initialize_state(raw)
-    six_hour_state = initialize_state(raw, lookback_hours=6)
-    delta = six_hour_state.scope.start_time - default_state.scope.start_time
-    assert delta == timedelta(hours=18)
-
-
-def test_lookback_hours_setting_is_loaded_from_environment():
-    settings = AppSettings.load(
-        environ={"INVESTIGATION_LOOKBACK_HOURS": "48"},
-        env_file=Path("nonexistent.env"),
-    )
-    assert settings.application.investigation_lookback_hours == 48.0
+    assert default_state.scope.start_time is None
+    assert default_state.scope.end_time is None
 
 
 def test_planner_catalog_has_no_cross_host_tools():

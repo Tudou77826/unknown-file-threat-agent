@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Any
 
 from ...contracts import Entity, InvestigationToolLedger, Scope
@@ -92,7 +92,7 @@ def derive_case_id(raw: dict[str, Any]) -> str:
     return "case-" + hashlib.sha256(case_seed.encode()).hexdigest()[:12]
 
 
-def initialize_state(raw: dict[str, Any], *, lookback_hours: float = 24.0) -> InvestigationState:
+def initialize_state(raw: dict[str, Any]) -> InvestigationState:
     sha256 = str(pick(raw, "sha256", "")).lower()
     path = str(pick(raw, "path", ""))
     if not sha256 or not path:
@@ -122,18 +122,12 @@ def initialize_state(raw: dict[str, Any], *, lookback_hours: float = 24.0) -> In
         }))
         claims.append(Claim(claim_id=f"claim-process-chain-{cidx+1:03d}", claim_type="reported_process_chain", statement=f"Upstream reports a process chain for PID {target_pid}", source_evidence_refs=[], verification_requirements=["query process execution events", "verify PID and start time", "verify parent-child relations"]))
 
-    discovery = millis(pick(raw, "discovery_time"))
-    # The maximum lookback is a deployment decision (INVESTIGATION_LOOKBACK_HOURS):
-    # persistence and low-frequency C2 often precede the alert by more than the
-    # old fixed 15 minutes.
-    start = discovery - timedelta(hours=lookback_hours) if discovery else None
-    end = millis(pick(raw, "recent_time")) or discovery
     return InvestigationState(
         case_id=case_id,
         raw_input=raw,
         entities=entities,
         claims=claims,
-        scope=Scope(host_ids=[host_id], container_ids=[str(x) for x in [pick(raw, "container_id")] if x], entity_ids=[file_id], start_time=start, end_time=end),
+        scope=Scope(host_ids=[host_id], container_ids=[str(x) for x in [pick(raw, "container_id")] if x], entity_ids=[file_id]),
         tool_ledger=InvestigationToolLedger(
             # Intake anchors: every entity minted here lives on the alert host
             # and may seed authorized entity exploration.

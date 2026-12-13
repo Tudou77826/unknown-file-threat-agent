@@ -53,6 +53,20 @@ def _draft(**overrides) -> ReportDraft:
     return ReportDraft(**fields)
 
 
+def test_observed_hosts_tolerates_activity_types_without_host_field():
+    from types import SimpleNamespace
+    from threat_agent.judgment.application.report_validation import observed_host_refs
+
+    state = SimpleNamespace(
+        scope=SimpleNamespace(host_ids=["anchor"]),
+        tool_ledger=SimpleNamespace(
+            query_results=[SimpleNamespace(activities=[SimpleNamespace(asset_ref="asset")])],
+            entity_results=[SimpleNamespace(timeline=[SimpleNamespace(extension_schema="x")], identity=None)],
+        ),
+    )
+    assert observed_host_refs(state) == {"anchor"}
+
+
 # ---------------------------------------------------------------------------
 # Publishing invariants (validator floors)
 # ---------------------------------------------------------------------------
@@ -154,9 +168,8 @@ def test_time_and_host_assertions_and_query_boundaries_are_located():
         query_boundary_refs=["never-executed"],
     ))
     codes = {(issue.code, issue.location) for issue in issues}
-    assert ("host_assertion_out_of_scope", "asserted_host_refs") in codes
-    assert ("time_assertion_out_of_scope", "asserted_start") in codes
-    assert ("time_assertion_out_of_scope", "asserted_end") in codes
+    assert not any(code in {"host_assertion_out_of_scope", "time_assertion_out_of_scope"} for code, _ in codes)
+    assert ("host_assertion_unverified", "asserted_host_refs") in codes
     assert ("query_boundary_not_executed", "query_boundary_refs") in codes
     assert all(issue.blocking for issue in issues)
 
@@ -164,8 +177,7 @@ def test_time_and_host_assertions_and_query_boundaries_are_located():
 def test_model_emitted_string_and_naive_timestamps_are_coerced_not_crashed():
     """Regression: LLM drafts carry ISO strings (sometimes tz-less) for asserted times.
 
-    The validator must locate them as issues instead of raising a
-    str-vs-datetime TypeError that kills the whole run.
+    Initial case time bounds must not reject outside timestamps.
     """
     from datetime import datetime, timezone
     state = _state()
@@ -188,7 +200,7 @@ def test_model_emitted_string_and_naive_timestamps_are_coerced_not_crashed():
     assert draft.asserted_end == datetime(2026, 4, 25, tzinfo=timezone.utc)
     issues = ReportGroundingValidator().validate(state, draft)
     codes = {issue.code for issue in issues}
-    assert codes == {"time_assertion_out_of_scope"}
+    assert "time_assertion_out_of_scope" not in codes
 
 
 # ---------------------------------------------------------------------------
@@ -481,7 +493,9 @@ def test_response_planner_prompt_carries_impact_exemplars():
     assert "isolate_host" in prompt
     assert "security_lead" in prompt
     assert "rollback_steps" in prompt
-    assert "中断" in prompt and "可逆" in prompt
+    assert "中断" in prompt and "尚未核实" in prompt
+    assert "Do not invent business dependencies" in prompt
+    assert "约 30-60 分钟" not in prompt
     # Conservative exemplar teaches the fallback shape.
     assert "manual_review" in prompt and "collect_more_data" in prompt
 

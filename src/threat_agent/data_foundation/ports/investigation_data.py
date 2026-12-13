@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Protocol
 
-from ...contracts import EntityIdentity, NormalizedActivity, ObservedRelation
+from ...contracts import EntityIdentity, EntitySearchResult, NormalizedActivity, ObservedRelation, SearchEntitiesInput
 from .activity_query import (
     AssetActivityQueryPort,
     AuthenticationActivityQueryPort,
@@ -28,7 +28,7 @@ from .activity_query import (
 
 @dataclass(frozen=True)
 class EntityTimelineQuery:
-    """Storage-neutral request for an entity's authorized activity timeline."""
+    """Storage-neutral request for an entity's activity timeline."""
 
     tenant_id: str
     entity_refs: set[str]
@@ -75,6 +75,8 @@ class InvestigationDataPort(
     """
 
     def resolve_entity(self, tenant_id: str, entity_ref: str) -> EntityIdentity | None: ...
+
+    def search_entities(self, query: SearchEntitiesInput) -> EntitySearchResult: ...
 
     def find_relations(
         self, tenant_id: str, entity_id: str, direction: str = "both"

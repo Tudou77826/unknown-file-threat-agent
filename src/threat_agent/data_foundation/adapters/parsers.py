@@ -55,9 +55,15 @@ def record_timezone():
     return timezone.utc
 
 
+def reference_network_outcome(data: dict[str, Any]) -> str:
+    """Keep an explicit source outcome; do not infer success from an event."""
+    outcome = data.get("outcome")
+    return outcome if outcome in ("success", "failure", "unknown") else "unknown"
+
+
 class ReferenceEventParser:
     name = "reference-event"
-    version = "1.0"
+    version = "1.1"
 
     def parse(
         self, record: RawRecordEnvelope, payload: dict[str, Any]
@@ -103,7 +109,7 @@ class ReferenceEventParser:
             result.append(NetworkActivity(
                 **base, host_ref=host, process_ref=data.get("process_ref"),
                 destination_endpoint_ref=endpoint, protocol=data.get("protocol"),
-                direction="outbound", operation="connect", outcome="success",
+                direction="outbound", operation="connect", outcome=reference_network_outcome(data),
             ))
         elif event_type == "socket_io":
             direction = "receive" if data.get("direction") == "inbound" else "send"
@@ -162,8 +168,78 @@ class ReferenceEventParser:
         else:
             result.append(ExtensionActivity(
                 **base, extension_schema=f"reference/{payload.get('domain', 'unknown')}/{event_type}/1.0",
+                host_ref=host or None,
             ))
         return result
+
+
+class LabCaptureParser(ReferenceEventParser):
+    """Parse a lab bundle while preserving a socket snapshot as an observation."""
+
+    name = "lab-capture"
+    version = "1.0"
+
+    def parse(self, record: RawRecordEnvelope, payload: dict[str, Any]) -> list[NormalizedActivity]:
+        if payload.get("event_type") == "process_exec":
+            activities = super().parse(record, payload)
+            process = next(activity for activity in activities if isinstance(activity, ProcessActivity))
+            parent = (payload.get("data") or {}).get("parent_ref")
+            return [process.model_copy(update={"parent_process_ref": parent})]
+        if payload.get("event_type") != "connection_observed":
+            return super().parse(record, payload)
+        data = dict(payload.get("data") or {})
+        host = str(payload.get("host_id") or "")
+        subjects = [str(item) for item in payload.get("subject_refs") or []]
+        endpoint = next((value for value in subjects if value.startswith("endpoint:")), None)
+        base = _common(record, f"activity-{record.source_record_id}", subjects or [f"host:{host}"])
+        base["extension"] = {
+            "source_event_type": "connection_observed",
+            "source_domain": "network",
+            "source_data": data,
+            "source_subject_refs": subjects,
+        }
+        return [NetworkActivity(
+            **base, host_ref=host, process_ref=data.get("process_ref"),
+            destination_endpoint_ref=endpoint, protocol=data.get("protocol"),
+            direction="unknown", operation="observe", outcome="unknown",
+        )]
+
+
+class ServerSnapshotParser:
+    """Keep process and socket snapshots distinct from execution and connect events."""
+
+    name = "server-snapshot"
+    version = "1.0"
+
+    def parse(self, record: RawRecordEnvelope, payload: dict[str, Any]) -> list[NormalizedActivity]:
+        event_type = str(payload["event_type"])
+        data = dict(payload.get("data") or {})
+        subjects = [str(item) for item in payload.get("subject_refs") or []]
+        host = str(payload["host_id"])
+        base = _common(record, f"activity-{record.source_record_id}", subjects or [f"host:{host}"])
+        base["extension"] = {
+            "source_event_type": event_type,
+            "source_domain": "process" if event_type == "process_snapshot" else "network",
+            "source_data": data,
+            "source_subject_refs": subjects,
+        }
+        if event_type == "process_snapshot":
+            return [ProcessActivity(
+                **base, host_ref=host, process_ref=str(data["process_ref"]),
+                pid=int(data["pid"]), parent_process_ref=data.get("parent_ref"),
+                executable=data.get("executable"), operation="observe",
+                target_refs=[str(data["file_ref"])] if data.get("file_ref") else [],
+            )]
+        if event_type in {"socket_snapshot", "listener_snapshot"}:
+            return [NetworkActivity(
+                **base, host_ref=host, process_ref=str(data["process_ref"]),
+                peer_process_ref=data.get("peer_process_ref"),
+                source_endpoint_ref=data.get("source_endpoint_ref"),
+                destination_endpoint_ref=data.get("destination_endpoint_ref"),
+                protocol="tcp", direction="unknown", outcome="unknown",
+                operation="listen" if event_type == "listener_snapshot" else "observe",
+            )]
+        raise ValueError(f"unsupported server snapshot event: {event_type}")
 
 
 class VendorEnvelopeParser:

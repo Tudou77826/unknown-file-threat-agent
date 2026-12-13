@@ -275,7 +275,8 @@ def test_online_demo_path_uses_formal_investigation_api_and_activity_tools():
     assert "/demo/" not in routes
     assert "render_demo_page" not in routes
     assert "InvestigationToolGateway(" in bootstrap
-    assert "SQLiteInvestigationDataAdapter(" in bootstrap
+    assert "SQLiteUnifiedInvestigationDataAdapter(" in bootstrap
+    assert "SituationalAwarenessDataAdapter(" in bootstrap
     assert "MiddlewareJudgmentRunner(" in bootstrap
     assert "JudgmentGraph(" not in bootstrap
     assert "JudgmentGraph" not in judgment_exports

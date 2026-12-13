@@ -33,9 +33,8 @@ class JudgmentStagePort(Protocol):
 class CaseGraph:
     """Parent graph for durable case lifecycle orchestration.
 
-    The investigation boundary is single-host: there is no scope-approval
-    branch. Cross-host leads surface as report limitations only. Response-plan
-    approval is unaffected.
+    Investigation may follow evidence across hosts. Response-plan approval
+    remains a separate lifecycle step.
     """
 
     def __init__(

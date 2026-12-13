@@ -1,6 +1,8 @@
 """Versioned contracts exchanged across platform capability boundaries."""
 
 from .case import InitialCase
+from .entity_data import (EntityObservation, EntityObservationPage, EntitySearchHit, EntitySearchResult,
+                          EntitySnapshot, EntitySnapshotPage, SearchEntitiesInput)
 from .evidence import Coverage, Entity, Evidence, EvidenceBundle, EvidenceQuery, EvidenceStatus, Scope
 from .investigation import CandidateVerdict, JudgmentResult, VerdictLevel
 from .knowledge import (
@@ -46,6 +48,8 @@ from .data_boundary import (
     QueryScopeSnapshot,
 )
 from .operations import (
+    AttackChainStep,
+    AttackChainStepStatus,
     AuditEvent,
     InvestigationReport,
     InvestigationCreateRequest,
@@ -79,6 +83,7 @@ from .investigation_tools import (
     CalculateActivityMetricsInput,
     EntityExplorationResult,
     ExploreEntityInput,
+    ExtensionActivitiesInput,
     FileActivitiesInput,
     GetRawRecordsInput,
     InterpretTelemetryFieldInput,
@@ -131,6 +136,13 @@ from .workbench import (
 
 __all__ = [
     "CaseReadModel",
+    "EntitySearchHit",
+    "EntitySearchResult",
+    "EntityObservation",
+    "EntityObservationPage",
+    "EntitySnapshot",
+    "EntitySnapshotPage",
+    "SearchEntitiesInput",
     "EvidenceQuery",
     "InitialCase",
     "JudgmentResult",
@@ -221,6 +233,7 @@ __all__ = [
     "PackageActivitiesInput",
     "AssetActivitiesInput",
     "AuthenticationActivitiesInput",
+    "ExtensionActivitiesInput",
     "ExploreEntityInput",
     "EntityExplorationResult",
     "GetRawRecordsInput",

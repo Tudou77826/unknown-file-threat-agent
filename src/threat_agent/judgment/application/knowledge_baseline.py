@@ -19,6 +19,7 @@ from ...contracts import (
 )
 from ...contracts.investigation_tools import InvestigationToolLedger
 from ..domain.models import InvestigationState
+from .report_validation import is_external_assessment
 
 # How many verified-behavior briefs enter the baseline query (minimization).
 _MAX_BEHAVIOR_BRIEFS = 12
@@ -29,7 +30,7 @@ _ACTIVITY_BRIEF_FIELDS = {
     "socket": ("direction", "byte_count"),
     "file": ("operation", "path"),
     "service": ("operation", "service_ref"),
-    "package": ("operation", "package_ref", "repository", "signature_valid"),
+    "package": ("operation", "package_ref"),
     "asset": ("operation",),
 }
 
@@ -55,6 +56,8 @@ def verified_behavior_briefs(state: InvestigationState) -> list[str]:
     briefs: list[str] = []
     for result in state.tool_ledger.query_results:
         for activity in result.activities:
+            if is_external_assessment(activity):
+                continue
             briefs.append(_activity_brief(activity))
             if len(briefs) >= _MAX_BEHAVIOR_BRIEFS:
                 return briefs

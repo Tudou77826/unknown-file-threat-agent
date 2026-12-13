@@ -6,6 +6,7 @@ import threading
 import time
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from threat_agent.bootstrap.settings import AppSettings
@@ -87,6 +88,115 @@ def _await_terminal(service: RunService, run_id: str, timeout: float = 10.0, ten
             return run
         time.sleep(0.02)
     raise AssertionError(f"run {run_id} did not reach a terminal state")
+
+
+def test_timeout_discards_late_outcome_and_waits_for_worker_exit(tmp_path: Path):
+    started = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+
+    class BlockingExecution:
+        def execute(self, request, *, emit):
+            started.set()
+            try:
+                assert release.wait(5)
+                emit("report", "迟到事件", {})
+                return RunExecutionOutcome(
+                    artifacts={"investigation_report": {"late": True}},
+                    pending_approval=True,
+                )
+            finally:
+                finished.set()
+
+    store = SQLiteInvestigationRuntimeStore(tmp_path / "timeout.sqlite")
+    service = RunService(
+        RunServiceConfig(tenant_id=TENANT, timeout_seconds=0.1),
+        execution=BlockingExecution(), resolve_case=lambda *_: "case-resolved",
+        runtime_store=store,
+    )
+    try:
+        run_id = service.start("dataset-a", "profile-l3")
+        assert started.wait(2)
+        run = _await_terminal(service, run_id)
+        assert run.error_type == "InvestigationTimeout"
+        with pytest.raises(RuntimeError, match="still stopping"):
+            service.replay(run_id)
+        kinds_before = [e.details["kind"] for e in store.list_operational_events(TENANT, run_id)]
+        release.set()
+        assert finished.wait(2)
+        deadline = time.monotonic() + 2
+        while run_id in service._active_runs and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert run_id not in service._active_runs
+        assert store.get_run(TENANT, run_id).status == "failed"
+        assert store.get_artifact(TENANT, run_id, "investigation_report") is None
+        assert [e.details["kind"] for e in store.list_operational_events(TENANT, run_id)] == kinds_before
+        assert not any(a.action == "approval_requested" for a in store.list_audit_events(TENANT, run_id))
+        replayed = service.replay(run_id)
+        assert replayed != run_id
+        deadline = time.monotonic() + 2
+        while replayed in service._active_runs and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert replayed not in service._active_runs
+        assert store.get_run(TENANT, replayed).status == "awaiting_approval"
+    finally:
+        release.set()
+        finished.wait(2)
+        service.close()
+
+
+def test_close_defers_store_release_until_worker_exits(tmp_path: Path):
+    started = threading.Event()
+    release = threading.Event()
+
+    class BlockingExecution:
+        def execute(self, request, *, emit):
+            started.set()
+            assert release.wait(5)
+            return RunExecutionOutcome(artifacts={})
+
+    store = SQLiteInvestigationRuntimeStore(tmp_path / "close.sqlite")
+    service = RunService(RunServiceConfig(tenant_id=TENANT), execution=BlockingExecution(),
+                         resolve_case=lambda *_: "case-a", runtime_store=store)
+    run_id = service.start("dataset-a", "profile-a")
+    try:
+        assert started.wait(2)
+        service.close()
+        assert not service._store_closed
+        with pytest.raises(RuntimeError, match="closing"):
+            service.start("dataset-a", "profile-a")
+        release.set()
+        deadline = time.monotonic() + 2
+        while not service._store_closed and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert service._store_closed
+        assert run_id not in service._active_runs
+    finally:
+        release.set()
+        service.close()
+
+
+def test_timeout_signals_cooperative_executor(tmp_path: Path):
+    saw_stop = threading.Event()
+    class CooperativeExecution:
+        def execute_with_stop(self, request, *, emit, stop_event):
+            assert stop_event.wait(3)
+            saw_stop.set()
+            return RunExecutionOutcome(artifacts={"late": {"value": True}})
+
+    store = SQLiteInvestigationRuntimeStore(tmp_path / "cooperative.sqlite")
+    service = RunService(
+        RunServiceConfig(tenant_id=TENANT, timeout_seconds=0.1),
+        execution=CooperativeExecution(), resolve_case=lambda *_: "case-a", runtime_store=store,
+    )
+    try:
+        run_id = service.start("dataset", "profile")
+        assert saw_stop.wait(3)
+        run = _await_terminal(service, run_id)
+        assert run.error_type == "InvestigationTimeout"
+        assert store.get_artifact(TENANT, run_id, "late") is None
+    finally:
+        service.close()
 
 
 def test_run_lifecycle_persists_events_artifacts_and_terminal_state(tmp_path: Path):
@@ -197,6 +307,21 @@ def test_replay_starts_fresh_run_for_same_source(tmp_path: Path):
         assert replay_action.resource_ref == original
         original_run = service.runtime_store.get_run(TENANT, original)
         assert original_run.status == "completed"
+    finally:
+        service.close()
+
+
+def test_alert_replay_preserves_the_original_alert(tmp_path: Path):
+    execution = FakeExecution()
+    service = _service(tmp_path, execution)
+    alert = {"File_hash": "a" * 64, "File_path": "/tmp/a", "Sub_asset": "host-1"}
+    try:
+        original = service.start_alert(alert)
+        _await_terminal(service, original)
+        replayed = service.replay(original)
+        _await_terminal(service, replayed)
+        assert execution.calls[-1].source == "alert_json"
+        assert execution.calls[-1].alert == alert
     finally:
         service.close()
 

@@ -43,6 +43,7 @@ class QueryExecutionBoundary(StrictModel):
     requested_scope: QueryScopeSnapshot
     applied_scope: QueryScopeSnapshot
     returned_count: int = Field(ge=0)
+    excluded_assessment_count: int = Field(default=0, ge=0)
     page_limit: int = Field(ge=1)
     next_cursor: str | None = None
     source_systems: list[str] = Field(default_factory=list)

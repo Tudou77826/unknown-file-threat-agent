@@ -38,7 +38,7 @@ _EXAMPLE_HIGH_IMPACT = {
             "rationale": "证据显示 PID 1234 通过 /tmp/.cache/sysupd 持久化并每分钟回连 203.0.113.50:443（引用 judgment 中的连接与 socket 活动），隔离主机是切断 C2 通道最直接的手段",
             "judgment_refs": ["activity-raw-net-001", "activity-raw-net-004", "activity-raw-socket-out"],
             "preconditions": ["确认 203.0.113.50 不承载任何合法业务", "通知业务负责人并约定窗口"],
-            "expected_impact": "隔离 server-01 将中断其上运行的监控采集与定时备份约 30-60 分钟；不会丢失数据，但备份延迟一个周期；若判断有误，恢复成本仅为重新接入网络并验证服务，属可逆操作",
+            "expected_impact": "隔离 server-01 可能中断主机网络通信及依赖该主机的业务；受影响的服务、持续时间和恢复成本尚未核实，需与业务负责人确认。误判时可解除隔离，但不能据此保证没有业务损失",
             "approval_class": "security_lead",
             "rollback_steps": ["解除网络隔离策略", "验证主机恢复内网连通", "观察 15 分钟确认无异常回连"],
             "verification_steps": ["确认不再出现到 203.0.113.50 的新连接", "复查 sysupd.service 已停止且未自启"],
@@ -58,7 +58,7 @@ _EXAMPLE_CONSERVATIVE = {
             "rationale": "当前证据不足以定性，先补齐进程与网络遥测再研判",
             "judgment_refs": ["evidence-ref-sample-1"],
             "preconditions": ["确认采集代理在线"],
-            "expected_impact": "只读采集，对业务无影响",
+            "expected_impact": "只读采集可能产生资源开销；具体影响和采集通道需在执行前核实",
             "approval_class": "none",
             "rollback_steps": [],
             "verification_steps": ["确认新增数据可被查询接口返回"],
@@ -113,6 +113,18 @@ class StructuredResponsePlanner:
             "Return no more than three actions. "
             "Write all natural-language fields in Simplified Chinese. "
             "Create a response advisory plan. Judgment facts are read-only. "
+            "Preserve judgment.counter_evidence, unresolved_questions and limitations: "
+            "do not claim an alternative has been excluded, an action is unauthorized, "
+            "or business impact is absent when the judgment leaves it unverified. "
+            "Describe unresolved conditions as preconditions for human verification. "
+            "Do not invent business dependencies, impact duration, blast radius, "
+            "data-loss guarantees, reversibility, approval authority or policy terms. "
+            "If context does not establish them, explicitly say they are unknown "
+            "and require verification; describe possible impact conditionally. "
+            "An IP-only block does not establish a port, host or policy scope: "
+            "do not assert it affects only one port or host without a specific "
+            "supported action scope. Reversing a rule does not guarantee business "
+            "recovery. Read-only collection may still consume resources. "
             "Every action must include rationale, preconditions, expected impact, "
             "approval class, rollback steps, verification steps, and resolvable "
             "judgment references. approval_class must be exactly one of none, operator, "
@@ -121,8 +133,8 @@ class StructuredResponsePlanner:
             "Every action must read like an operational work card, not a slogan: "
             "rationale cites the judgment evidence and explains the causal chain; "
             "expected_impact is a real impact narration — what the action touches, "
-            "the business/availability cost, the blast radius if the judgment is "
-            "wrong, and whether it is reversible. "
+            "the potential business/availability cost, the blast radius if the "
+            "judgment is wrong, and whether it is reversible where supported. "
             "High-impact discipline: any action that isolates, blocks, quarantines, "
             "terminates or deletes — regardless of how you name it — must carry "
             "approval_class of operator or above and non-empty rollback_steps, "
