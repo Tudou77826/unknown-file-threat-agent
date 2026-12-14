@@ -21,7 +21,6 @@ from ...contracts import (
     KnowledgeScene,
     KnowledgeSourceCategory,
     KnowledgeSourceOutcome,
-    KnowledgeSourceStatus,
 )
 from ...shared.execution import current_execution_context
 from ..ports.supplier_retrieval import (

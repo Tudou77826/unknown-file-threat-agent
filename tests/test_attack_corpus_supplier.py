@@ -5,7 +5,6 @@ construction — the JSONL ships in the repository."""
 
 from __future__ import annotations
 
-from pathlib import Path
 
 from threat_agent.knowledge.adapters.attack_corpus import (
     DEFAULT_ATTACK_CORPUS_PATH,

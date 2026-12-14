@@ -7,7 +7,7 @@ injection and the "every tool passes the same boundary port" guarantee.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 import json
@@ -18,7 +18,6 @@ from langchain_core.messages import ToolMessage
 
 from middleware_harness import scripted_model, scripted_runner, seed_store
 
-from threat_agent.bootstrap.settings import AppSettings
 from threat_agent.case_management import (
     SingleHostBoundaryPolicy,
     initialize_state,

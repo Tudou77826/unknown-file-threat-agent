@@ -367,7 +367,6 @@ def test_settle_attribution_seeds_from_case_files_and_descendants(tmp_path):
     ② 系统监视路径（/usr/local/sbin 等）的文件事件保留；③ 子进程闭包使
     载荷后代（伪装副本/管道子进程）的网络事件归入案例。"""
     settle = _load_settle()
-    from threat_agent.capability_validation import RawTelemetryEnvelope
 
     def env(kind, pid, ppid, **payload):
         return RawTelemetryEnvelope(

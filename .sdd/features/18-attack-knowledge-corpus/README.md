@@ -9,7 +9,6 @@
 ## 文档
 
 - [design.md](design.md)：现状缺口、方案选型（词法 vs 向量）、模块划分、数据管线、检索算法、测试防护与架构规则。
-- [implementation-plan.md](implementation-plan.md)：四个实施步骤与验证门槛。
 
 ## 状态
 
@@ -18,4 +17,4 @@
 构建脚本 `scripts/build_attack_corpus.py`（LLM 缓存幂等，重跑零调用）。
 实测：`KNOWLEDGE_ADAPTER=attack` 下基线咨询与 `lookup_attack_technique` 工具均返回真实 T-ID 条目
 （模型在 claim 中映射 T1543.002 且证据引用全部指向活动数据）；处置侧 SOP 引用不受影响（路由正确）。
-测试：新增 3 个门禁文件 27 例 + 架构规则 2 条，全量 257 例绿。
+语料更新后，运行[构建测试](../../../tests/test_attack_corpus.py)和[检索测试](../../../tests/test_attack_corpus_supplier.py)，再核对引用和知识来源。

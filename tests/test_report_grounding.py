@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 
 import pytest
 
@@ -20,7 +19,6 @@ from threat_agent.judgment import (
     ReportGroundingValidator,
     ReportPublisher,
     ReportRepairCoordinator,
-    StructuredReportComposer,
 )
 from middleware_harness import scripted_runner
 from threat_agent.judgment.application.report_draft import ReportDraft

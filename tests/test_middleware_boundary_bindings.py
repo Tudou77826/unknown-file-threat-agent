@@ -5,7 +5,6 @@ from datetime import datetime, timezone
 
 import pytest
 
-from threat_agent.agent_middleware import BoundaryViolationError
 from threat_agent.bootstrap.middleware_bindings import (
     SingleHostToolBoundary,
     investigation_gateway_tools,

@@ -150,7 +150,6 @@ class PointerCatalog:
         excluded = external_assessment_refs(state)
         activity_ids = sorted(set(ledger.authorized_activity_refs) - excluded)
         activity_facts: dict[str, _ActivityFacts] = {}
-        summaries: list[dict[str, Any]] = []
         for result in ledger.query_results:
             for activity in result.activities:
                 if activity.activity_id in activity_facts:

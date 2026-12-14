@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Iterable
+from typing import Callable, Iterable
 
 from .core import Case, RunRecord, Score, Scorer
 
@@ -36,14 +36,14 @@ class ScoreRunner:
                     notes=[f"打分器异常：{type(error).__name__}: {error}"],
                 )
             scores.append(score)
-        self._persist(record.run_id, scores, workdir)
+        self._persist(scores, workdir)
         return scores
 
     def score_all(
         self,
         records: Iterable[tuple[RunRecord, Case]],
         *,
-        workdir_of: "callable | None" = None,
+        workdir_of: Callable[[str], Path | None] | None = None,
     ) -> dict[str, list[Score]]:
         """Batch scoring keyed by run_id. ``workdir_of(run_id)`` optionally
         locates a run workdir for per-run score persistence."""
@@ -56,7 +56,8 @@ class ScoreRunner:
 
     # -- internals -----------------------------------------------------------
 
-    def _persist(self, run_id: str, scores: list[Score], workdir: Path | None) -> None:
+    @staticmethod
+    def _persist(scores: list[Score], workdir: Path | None) -> None:
         if workdir is None:
             return
         path = Path(workdir) / "scores.json"

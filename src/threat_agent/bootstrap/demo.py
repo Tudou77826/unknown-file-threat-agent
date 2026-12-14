@@ -608,17 +608,6 @@ def assemble_reference_run(
     assembly.profile = profile
     return assembly
 
-    return ReferenceRunAssembly(
-        graph=graph,
-        state=state,
-        tenant_id=tenant_id,
-        activity_store=activity_store,
-        dataset_id=dataset_id,
-        dataset_version=dataset_version,
-        profile=profile,
-        run_id=run_id,
-    )
-
 
 def run_demo_profile(
     store: SQLiteReferenceDataStore,

@@ -4,18 +4,17 @@
 
 ## 状态
 
-已实现并通过验收。当前提供两个版本化参考数据集、L0～L3 四级 Data Profile、SQLite 参考数据存储、Data Readiness、资产感知处置建议、对照 API 和展示页。页面同时保留确定性对照基线，并允许用户触发真实双 LLM 运行，观察研判规划、数据查询、证据返回、结论和处置建议过程。RAG 继续使用 Null Adapter。
+两个内置场景分别提供 L0～L3 四档数据。离线对照命令根据可见数据生成就绪度，业务评测可在各档位运行模型。工作台调查使用所选数据源的可见记录，不按档位裁剪。
 
 ## 文档
 
 - [requirements.md](requirements.md)：范围、约束和验收条件。
 - [design.md](design.md)：对照实验、参考数据底座和展示设计。
 - [configuration.md](configuration.md)：根目录 `.env` 的配置边界与配置项。
-- [implementation-plan.md](implementation-plan.md)：实施批次、依赖顺序和验证门槛。
 - [verification.md](verification.md)：验收方法和业务展示口径。
 
 ## 业务结论
 
 Demo 不证明生产环境准确率。它证明数据完整性同时决定攻击确认能力和误报排除能力，并把生产数据底座需要提供的数据能力转换为可检查清单。
 
-当前参考结果：恶意样本在 L2 获得行为证据后由 `insufficient_evidence` 进入 `confirmed_malicious`；合法运维样本在 L2 因缺少反证仍为 `likely_malicious`，L3 加入软件来源和批准端点后降为 `benign`。
+[历史对照记录](verification.md)保留了当时的样本结论。验证当前模型时应固定数据版本和配置，重新运行评测。

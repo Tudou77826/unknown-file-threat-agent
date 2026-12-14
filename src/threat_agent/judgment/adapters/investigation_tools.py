@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import hashlib
-import math
 import threading
 import time
 from collections import Counter, defaultdict

@@ -25,7 +25,6 @@ from langchain_core.messages import RemoveMessage
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from typing_extensions import Annotated, Required, TypedDict
 
-from typing_extensions import NotRequired
 
 ContextT = TypeVar("ContextT")
 ResponseT = TypeVar("ResponseT")

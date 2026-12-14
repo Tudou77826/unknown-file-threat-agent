@@ -20,7 +20,6 @@ from ..agent_eval.runner import Runner, RunnerConfig
 from ..agent_eval.scoring import ScoreRunner
 from ..bootstrap.eval_scorers import default_scorers
 from ..bootstrap.eval_tasks import (
-    SUITE,
     SecAgentEvalTask,
     build_eval_cases,
     build_validation_cases,

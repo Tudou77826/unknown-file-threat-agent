@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
-from types import SimpleNamespace
 
 from threat_agent.bootstrap.settings import AppSettings
 from threat_agent.bootstrap.workbench_bindings import ReferenceProfileExecution

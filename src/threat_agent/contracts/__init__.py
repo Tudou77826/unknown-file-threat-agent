@@ -198,6 +198,8 @@ __all__ = [
     "QueryFieldDefinition",
     "QueryInterfaceDefinition",
     "QueryScopeSnapshot",
+    "AttackChainStep",
+    "AttackChainStepStatus",
     "InvestigationReport",
     "ReportPublicationStatus",
     "InvestigationCreateRequest",

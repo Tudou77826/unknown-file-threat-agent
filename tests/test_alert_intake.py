@@ -16,7 +16,7 @@ from threat_agent.contracts import (
     FileHash, InvestigationRun, QueryPage, UnknownFileAlert,
 )
 from threat_agent.data_foundation import (
-    DataQueryFailed, SituationalAwarenessDataAdapter, UnsupportedDataQuery,
+    SituationalAwarenessDataAdapter,
 )
 from threat_agent.presentation.api.routes import create_app
 

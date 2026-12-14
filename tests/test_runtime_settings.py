@@ -15,7 +15,7 @@ from threat_agent.bootstrap.settings import (
 def test_settings_precedence_and_path_resolution(tmp_path: Path):
     env_file = tmp_path / ".env"
     env_file.write_text(
-        "THREAT_AGENT_MODE=deterministic\n"
+        "THREAT_AGENT_CHECKPOINT_PATH=tmp/custom.sqlite\n"
         "THREAT_AGENT_DEFAULT_TENANT=from-file\n"
         "JUDGMENT_MAX_ITERATIONS=12\n"
         "DEMO_DATA_PROFILE=l1\n",
@@ -27,10 +27,25 @@ def test_settings_precedence_and_path_resolution(tmp_path: Path):
         cli_overrides={"THREAT_AGENT_DEFAULT_TENANT": "from-cli"},
     )
     assert settings.application.default_tenant == "from-cli"
-    assert settings.application.mode == "deterministic"
     assert settings.judgment_budget.max_iterations == 12
     assert settings.demo.data_profile == "l1"
-    assert settings.application.default_case_dir.is_absolute()
+    assert settings.checkpoint.path == Path(__file__).resolve().parents[1] / "tmp/custom.sqlite"
+
+
+def test_documented_defaults_match_runtime_without_model_credentials(tmp_path: Path):
+    sample = Path(__file__).resolve().parents[1] / ".env.example"
+    env_file = tmp_path / "defaults.env"
+    rows = [
+        line[1:] for line in sample.read_text(encoding="utf-8").splitlines()
+        if line.startswith("#") and line[1:2].isupper() and "=" in line
+    ]
+    assert rows
+    env_file.write_text("\n".join(rows), encoding="utf-8")
+    documented = AppSettings.load(env_file=env_file, environ={})
+    defaults = AppSettings.load(env_file=tmp_path / "missing.env", environ={})
+    assert documented == defaults
+    assert documented.judgment_model.api_key is None
+    assert documented.response_model.api_key is None
 
 
 def test_settings_reject_invalid_limits(tmp_path: Path):

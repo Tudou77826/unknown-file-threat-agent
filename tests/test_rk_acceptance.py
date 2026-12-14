@@ -36,8 +36,6 @@ from threat_agent.knowledge import (
     ReferenceKnowledgeAdapter,
     SecurityKnowledgeService,
 )
-from threat_agent.response_advisory.application.planner import StructuredResponsePlanner
-from threat_agent.response_advisory.domain.models import ResponseProposal
 from threat_agent.shared.execution import ExecutionContext, bind_execution_context
 
 SRC_ROOT = Path(__file__).resolve().parents[1] / "src" / "threat_agent"

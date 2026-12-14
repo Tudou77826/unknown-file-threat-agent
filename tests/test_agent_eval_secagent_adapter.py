@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-import pytest
 
 from threat_agent.agent_eval.core import Case, RunRecord
 from threat_agent.bootstrap.eval_scorers import (

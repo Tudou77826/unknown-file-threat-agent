@@ -20,13 +20,7 @@ class FrozenSettings(BaseModel):
 
 
 class ApplicationSettings(FrozenSettings):
-    environment: Literal["development", "demo", "production"] = "development"
-    mode: Literal["deterministic", "llm", "deepagents"] = "llm"
     default_tenant: str = "default"
-    default_run_id: str = "primary"
-    default_case_dir: Path = PROJECT_ROOT / "cases" / "c2_malicious"
-    output_dir: Path | None = None
-    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
     # r8 实验开关：记忆契约提示段（归档启用问题解决前可关闭以隔离其影响）
     memory_contract_prompt: bool = True
     # 报告管线：assembled=一次判断调用+代码装配+分级修复（默认）；
@@ -50,7 +44,6 @@ class JudgmentBudgetSettings(FrozenSettings):
     max_tool_calls: int = Field(default=60, ge=1, le=1000)
     # Planner model usage only; None leaves the token budget disabled.
     max_total_tokens: int | None = Field(default=None, ge=1)
-    max_repair_actions: int = Field(default=8, ge=0, le=100)
     max_report_rejudgments: int = Field(default=2, ge=0, le=20)
 
 
@@ -282,15 +275,7 @@ class AppSettings(FrozenSettings):
 
         settings = cls(
             application=ApplicationSettings(
-                environment=get("THREAT_AGENT_ENV", "development"),
-                mode=get("THREAT_AGENT_MODE", "llm"),
                 default_tenant=get("THREAT_AGENT_DEFAULT_TENANT", "default"),
-                default_run_id=get("THREAT_AGENT_DEFAULT_RUN_ID", "primary"),
-                default_case_dir=path(
-                    "THREAT_AGENT_DEFAULT_CASE_DIR", PROJECT_ROOT / "cases" / "c2_malicious"
-                ),
-                output_dir=path("THREAT_AGENT_OUTPUT_DIR"),
-                log_level=get("THREAT_AGENT_LOG_LEVEL", "INFO"),
                 memory_contract_prompt=get("MEMORY_CONTRACT_PROMPT", True),
                 report_pipeline=get("REPORT_PIPELINE", "assembled"),
             ),
@@ -308,7 +293,6 @@ class AppSettings(FrozenSettings):
                 max_iterations=get("JUDGMENT_MAX_ITERATIONS", 30),
                 max_tool_calls=get("JUDGMENT_MAX_TOOL_CALLS", 60),
                 max_total_tokens=get("JUDGMENT_MAX_TOTAL_TOKENS"),
-                max_repair_actions=get("JUDGMENT_MAX_REPAIR_ACTIONS", 8),
                 max_report_rejudgments=get(
                     "JUDGMENT_MAX_REPORT_REJUDGMENTS",
                     get("JUDGMENT_MAX_VERDICT_REPAIRS", 2),

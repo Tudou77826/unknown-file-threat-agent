@@ -13,7 +13,7 @@ from langchain_core.messages import AIMessage
 from threat_agent.contracts.investigation import CandidateVerdict, JudgmentResult
 from threat_agent.response_advisory.application.planner import StructuredResponsePlanner
 from threat_agent.response_advisory.domain.models import ResponseProposal
-from threat_agent.shared.draft_editor import DraftEdit, DraftEdits, apply_edits
+from threat_agent.shared.draft_editor import DraftEdit, apply_edits
 from threat_agent.shared.llm import forced_structured
 
 

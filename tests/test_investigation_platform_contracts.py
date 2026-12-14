@@ -5,9 +5,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from threat_agent.contracts import (
     ActivityQueryResult,
-    Evidence,
     EvidenceReference,
-    EvidenceStatus,
     ExtensionActivity,
     InvestigationReport,
     InvestigationRun,

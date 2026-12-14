@@ -27,8 +27,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Any, Iterable
 
-from ._base import StrictModel
-from .replay import RAW_TELEMETRY_KINDS, RawTelemetryEnvelope, validate_canonical_event
+from .replay import RawTelemetryEnvelope, validate_canonical_event
 
 AUDIT_HEADER = re.compile(r"^type=(\S+)\s+msg=audit\((\d+(?:\.\d+)?):(\d+)\):\s*(.*)$")
 FIELD = re.compile(r'(\w+)=((?:"[^"]*")|\S+)')

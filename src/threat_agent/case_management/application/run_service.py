@@ -22,7 +22,6 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
 
 from ...contracts import (
     AuditEvent,
@@ -38,7 +37,7 @@ from ...contracts import (
 from ...contracts.run_operations import RunOperationBusy
 from ..adapters.runtime_store import SQLiteInvestigationRuntimeStore
 from ..adapters.checkpointing import LifecycleStopEvent
-from ..ports.execution import CaseResolver, EventSink, ExecutionPort
+from ..ports.execution import CaseResolver, ExecutionPort
 from .trajectory import build_trajectory
 
 _EVENT_TYPE = {

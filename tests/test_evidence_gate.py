@@ -5,7 +5,6 @@ from datetime import datetime, timezone
 from threat_agent.case_management import initialize_state
 from threat_agent.contracts import (
     CandidateVerdict,
-    InvestigationToolLedger,
     VerdictLevel,
 )
 from threat_agent.contracts.data_boundary import (

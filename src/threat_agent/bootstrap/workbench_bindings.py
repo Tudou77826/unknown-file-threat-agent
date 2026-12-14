@@ -40,7 +40,6 @@ from ..contracts import (
 )
 from ..data_foundation.adapters import (
     SQLiteActivityStore,
-    SQLiteInvestigationDataAdapter,
     SQLiteReferenceDataStore,
 )
 from ..data_foundation.application import initialize_reference_demo
@@ -55,7 +54,6 @@ from .demo import (
     _interrupt_value,
     assemble_investigation_run,
     assemble_reference_run,
-    localize_verdict,
     run_demo_profile,
 )
 from .settings import AppSettings, PROJECT_ROOT

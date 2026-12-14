@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from threat_agent.contracts import AttackChainStep, InvestigationReport, ReportStatement
+from threat_agent.contracts import AttackChainStep
 from threat_agent.contracts.investigation import CandidateVerdict, VerdictLevel
 from threat_agent.judgment.application.report_assembly import (
     AttackChainUnit,
@@ -12,7 +12,6 @@ from threat_agent.judgment.application.report_draft import ReportDraft
 from threat_agent.judgment.application.report_validation import ReportGroundingValidator
 from threat_agent.judgment.application.reporting import ReportPublisher
 from threat_agent.judgment.domain.models import InvestigationState
-from threat_agent.contracts.evidence import Scope
 
 
 from threat_agent.case_management import initialize_state

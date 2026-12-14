@@ -29,6 +29,7 @@ from threat_agent.agent_eval import (
     render_markdown,
     summarize,
 )
+from threat_agent.agent_eval.scoring import load_scores
 
 
 def _case(case_id: str = "case-1", **overrides) -> Case:
@@ -222,8 +223,11 @@ def _run_with_artifact(tmp_path: Path, case_id: str, verdict: str, status: str =
 def test_scorer_reads_raw_artifacts_and_reports_dimensions(tmp_path):
     runner = ScoreRunner([_VerdictScorer()])
     case = _case("a")
-    hit = runner.score_record(_run_with_artifact(tmp_path, "a", "likely_malicious"), case)
-    miss = runner.score_record(_run_with_artifact(tmp_path, "a", "benign"), case)
+    assert load_scores(tmp_path) == []
+    hit = runner.score_record(_run_with_artifact(tmp_path, "a", "likely_malicious"), case, workdir=tmp_path)
+    assert load_scores(tmp_path) == hit
+    miss = runner.score_record(_run_with_artifact(tmp_path, "a", "benign"), case, workdir=tmp_path)
+    assert load_scores(tmp_path) == miss
 
     assert hit[0].passed is True and hit[0].dimensions["verdict_correct"] == 1.0
     assert "expected=" in hit[0].notes[0]

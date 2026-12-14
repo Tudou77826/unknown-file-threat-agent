@@ -6,7 +6,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from threat_agent.bootstrap.settings import ModelSettings, build_chat_model
 from threat_agent.bootstrap.settings_store import ModelServiceConfig, ModelServiceSettingsStore
@@ -116,16 +118,10 @@ def test_save_removes_duplicate_keys_so_saved_value_applies(tmp_path):
     assert saved is not None and saved.base_url == "https://new.example.com/v1"
 
 
-def test_validation_rejects_bad_provider_and_url(tmp_path):
-    store = ModelServiceSettingsStore(_write_env(tmp_path, ""))
-    import pytest
-
-    with pytest.raises(Exception):
-        _config(provider="gemini")
-    with pytest.raises(Exception):
-        _config(base_url="ftp://nope")
-    with pytest.raises(Exception):
-        _config(model_name="  ")
+@pytest.mark.parametrize("overrides", [{"provider": "gemini"}, {"base_url": "ftp://nope"}, {"model_name": "  "}])
+def test_validation_rejects_invalid_model_config(overrides):
+    with pytest.raises(ValidationError):
+        _config(**overrides)
 
 
 def test_tls_verify_flag_reaches_the_http_client():

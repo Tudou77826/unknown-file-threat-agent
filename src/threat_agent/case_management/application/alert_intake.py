@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Protocol
 
 from ...contracts import AlertQuery, AuditEvent, QueryPage, Scope, UnknownFileAlert
-from ...data_foundation import DataAccessError, DataQueryFailed, UnsupportedDataQuery
+from ...data_foundation import DataAccessError, UnsupportedDataQuery
 from ...data_foundation.adapters.global_refs import qualify
 from ...shared.model import StrictModel
 from ..adapters.intake_state import AlertKey, SQLiteIntakeStateStore

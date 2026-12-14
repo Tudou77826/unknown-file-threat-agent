@@ -191,10 +191,11 @@ def test_run_page_identifies_investigation_events_as_incomplete_preview():
     assert body.index("调查进展") < body.index("当前为调查事件预览")
 
 
-def test_run_page_exposes_resizable_panels_and_separate_content_tabs():
+def test_run_page_exposes_four_tabs_evidence_drawer_and_sidebar():
     client = _client(demo_run_service=_RunService("completed"))
     body = client.get("/workbench/runs/run-1").text
     assert all(f'data-run-tab="{tab}"' in body for tab in ("progress", "result", "conversation", "runtime"))
+    assert all(f'id="run-pane-{tab}"' in body for tab in ("progress", "result", "conversation", "runtime"))
     assert 'id="ev-drawer"' in body
     assert 'id="sidebar-toggle"' in body
     assert 'aria-label="收起导航栏"' in body
@@ -245,16 +246,19 @@ def test_event_kind_labels_are_translated():
 def test_display_dictionaries_cover_contract_enums():
     """The translation gate must know every value the contracts can emit."""
 
-    from threat_agent.contracts.response import ResponsePlan
+    from typing import get_args
 
-    # approval_class is a Literal on the response contract; every member needs
-    # a human label or the UI leaks the raw enum.
-    field = ResponsePlan.model_fields["actions"].annotation
-    assert pages.APPROVAL_CLASS_ZH.get("security_lead")
-    assert pages.APPROVAL_CLASS_ZH.get("business_owner")
-    assert pages.APPROVAL_CLASS_ZH.get("operator")
-    assert pages.PUBLICATION_ZH.get("grounded") and pages.PUBLICATION_ZH.get("fallback")
-    assert pages.PLAN_STATUS_ZH.get("approval_required")
+    from threat_agent.contracts import ReportPublicationStatus
+    from threat_agent.contracts.response import ResponseAction, ResponsePlan
+
+    for annotation, labels in (
+        (ResponseAction.model_fields["approval_class"].annotation, pages.APPROVAL_CLASS_ZH),
+        (ResponsePlan.model_fields["status"].annotation, pages.PLAN_STATUS_ZH),
+        (ReportPublicationStatus, pages.PUBLICATION_ZH),
+    ):
+        values = get_args(annotation)
+        assert values
+        assert all(labels.get(value) for value in values)
 
 
 def test_knowledge_page_consumes_enriched_stats():

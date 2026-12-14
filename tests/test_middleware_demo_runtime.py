@@ -21,7 +21,6 @@ import pytest
 from fastapi.testclient import TestClient
 from langchain_core.language_models.fake_chat_models import (
     FakeListChatModel,
-    GenericFakeChatModel,
 )
 from langchain_core.messages import AIMessage
 from langchain_core.messages.tool import ToolMessage

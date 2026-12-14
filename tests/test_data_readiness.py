@@ -1,4 +1,3 @@
-import json
 from pathlib import Path
 
 from threat_agent.case_management.application import evaluate_data_readiness

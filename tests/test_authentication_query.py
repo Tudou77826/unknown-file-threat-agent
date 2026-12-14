@@ -7,7 +7,7 @@ login_event（USER_LOGIN/USER_ACCT 投影）此前落入 ExtensionActivity 且�
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import timezone
 
 from threat_agent.contracts import (
     AuthenticationActivitiesInput,

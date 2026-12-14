@@ -776,7 +776,7 @@ class ArchiveMiddleware(AgentMiddleware[ArchiveState, ContextT, ResponseT]):
                 if negative:
                     negatives.append(
                         f"{tool_name}({digest}) "
-                        + (f"返回 0 行" if returned == 0 else f"报错 {str(error)[:60]}")
+                        + ("返回 0 行" if returned == 0 else f"报错 {str(error)[:60]}")
                     )
                 for kind, values in ids.items():
                     ids_by_kind.setdefault(kind, [])

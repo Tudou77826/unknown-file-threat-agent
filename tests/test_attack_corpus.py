@@ -3,7 +3,6 @@ ATT&CK corpus supplier's contract behavior (statuses, catalog, fallbacks)."""
 
 from __future__ import annotations
 
-import json
 
 from threat_agent.knowledge.adapters.attack_corpus import (
     AttackCorpusRecord,

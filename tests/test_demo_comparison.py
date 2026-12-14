@@ -38,7 +38,6 @@ class FakeRunService:
 def test_full_demo_shows_data_readiness_by_profile(tmp_path):
     settings = AppSettings.load(
         environ={
-            "THREAT_AGENT_MODE": "deterministic",
             "DEMO_DATA_STORE_PATH": str(tmp_path / "reference.sqlite"),
             "DEMO_DATASET_VERSION": "2026.08.1",
         },
@@ -69,7 +68,6 @@ def test_full_demo_shows_data_readiness_by_profile(tmp_path):
 def test_demo_page_can_start_and_observe_ai_run(tmp_path):
     settings = AppSettings.load(
         environ={
-            "THREAT_AGENT_MODE": "deterministic",
             "DEMO_DATA_STORE_PATH": str(tmp_path / "reference.sqlite"),
             "DEMO_DATASET_VERSION": "2026.08.1",
         },

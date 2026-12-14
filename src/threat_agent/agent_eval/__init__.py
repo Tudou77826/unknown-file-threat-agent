@@ -43,6 +43,8 @@ __all__ = [
     "ScoreRunner",
     "Scorer",
     "SuiteManifest",
+    "build_run_id",
+    "config_hash",
     "diff_baselines",
     "render_markdown",
     "summarize",

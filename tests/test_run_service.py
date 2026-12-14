@@ -262,7 +262,6 @@ def test_recover_orphans_marks_only_active_runs_failed(tmp_path: Path):
             ("run-queued", "queued", "queued"),
             ("run-done", "completed", "published"),
         ):
-            from datetime import datetime, timezone
 
             store.create_run(
                 InvestigationRun(
@@ -344,7 +343,7 @@ def test_concurrent_starts_serialize_into_one_execution_slot(tmp_path: Path):
 
 def test_workbench_api_lists_and_serves_runs(tmp_path: Path):
     settings = AppSettings.load(
-        environ={"THREAT_AGENT_MODE": "deterministic"},
+        environ={},
         env_file=tmp_path / "missing.env",
     )
     execution = FakeExecution()

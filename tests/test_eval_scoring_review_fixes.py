@@ -7,7 +7,6 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 from threat_agent.agent_eval.core import Case, RunRecord, Score

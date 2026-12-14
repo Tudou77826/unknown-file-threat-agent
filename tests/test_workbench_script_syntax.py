@@ -11,14 +11,12 @@ broken page fails the suite instead of shipping.
 
 from __future__ import annotations
 
-import json
 import re
 import shutil
 import subprocess
 import tempfile
 from pathlib import Path
 
-import pytest
 from fastapi.testclient import TestClient
 
 from threat_agent.presentation import InMemoryCaseReadStore

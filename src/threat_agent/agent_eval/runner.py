@@ -9,7 +9,6 @@ business semantics — those live entirely in the injected EvalTask.
 
 from __future__ import annotations
 
-import json
 import shutil
 import time
 import traceback
@@ -114,8 +113,6 @@ class Runner:
             )
             if self.limiter is not None:
                 self.limiter.register_success()
-        except _TimeoutMarker:
-            status, error_message = "timeout", "task exceeded the configured timeout"
         except Exception as task_error:  # noqa: BLE001 — 单案失败被 Runner 隔离为该案 error
             status = "error"
             error_message = f"{type(task_error).__name__}: {task_error}"
@@ -137,15 +134,3 @@ class Runner:
         self._record_path(run_id).write_text(record.model_dump_json(), encoding="utf-8")
         self.on_event({"type": "done", "run_id": run_id, "status": status})
         return RunResult(record=record, workdir=str(workdir))
-
-
-class _TimeoutMarker(Exception):
-    """Internal: raised by the timeout wrapper path (kept explicit so a task
-    bug and a timeout never collapse into the same status)."""
-
-
-def dump_json(path: Path, payload: dict) -> None:
-    """Helper for TaskAdapters: persist one artifact deterministically."""
-
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
