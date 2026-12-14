@@ -63,39 +63,27 @@ def test_workbench_seeds_one_shared_layer_without_case_or_tenant_filter(tmp_path
         alerts.close()
 
 
-def test_graph_pages_expose_only_recorded_entity_relationships(tmp_path):
-    settings = _settings(tmp_path)
-    service = WorkbenchEventService(settings, project_root=ROOT)
-    client = TestClient(create_app(InMemoryCaseReadStore(), event_service=service))
-    cursor = None
-    nodes = {}
-    relations = {}
-    while True:
-        params = {"limit": 10}
-        if cursor:
-            params["cursor"] = cursor
-        response = client.get("/api/data/graph", params=params)
-        assert response.status_code == 200
-        page = response.json()
-        nodes.update({item["entity_ref"]: item for item in page["entities"]})
-        relations.update({item["relation_id"]: item for item in page["relations"]})
-        cursor = page["next_cursor"]
-        if not cursor:
-            break
-    assert len(nodes) > 20 and relations
-    assert {item["entity_type"] for item in nodes.values()} >= {"host", "process", "file"}
-    assert all(item["supporting_activity_refs"] for item in relations.values())
-    assert any(item["source_entity_ref"] in nodes and item["target_entity_ref"] in nodes
-               for item in relations.values())
-    assert {item["resolution_status"] for item in relations.values()} <= {"resolved", "candidate"}
+def test_global_graph_is_removed_but_event_relationships_and_activities_work(tmp_path):
+    service = WorkbenchEventService(_settings(tmp_path), project_root=ROOT)
+    app = create_app(InMemoryCaseReadStore(), event_service=service)
+    client = TestClient(app)
+    registered = {route.path for route in app.routes}
+    for path in ("/workbench/data", "/api/data/graph", "/api/data/graph-alerts",
+                 "/assets/vendor/cytoscape-3.35.0.min.js"):
+        assert path not in registered
+        assert client.get(path, follow_redirects=False).status_code == 404
 
-
-def test_graph_component_is_served_locally_with_its_pinned_distribution():
-    client = TestClient(create_app(InMemoryCaseReadStore(), event_service=SimpleNamespace()))
-    page = client.get("/workbench/data")
+    event_id = "ref:c2-benign-reference"
+    page = client.get(f"/workbench/events/{event_id}")
+    assert page.status_code == 200 and "/workbench/data" not in page.text
+    graph = client.get(f"/api/events/{event_id}/graph").json()
+    refs = {item["entity_ref"] for item in graph["entities"]}
+    assert graph["anchor_ref"] in refs and graph["relations"]
+    assert all(edge["source_entity_ref"] in refs and edge["target_entity_ref"] in refs
+               for edge in graph["relations"])
+    assert client.get(f"/api/events/{event_id}/activities").json()["records"]
     asset_url = "/assets/vendor/vis-network-10.1.5.min.js"
-    assert page.status_code == 200
-    assert f'<script src="{asset_url}"></script>' in page.text
+    assert f"src='{asset_url}'" in page.text
     asset = client.get(asset_url)
     assert asset.status_code == 200
     assert asset.headers["content-type"].startswith("application/javascript")
@@ -104,7 +92,7 @@ def test_graph_component_is_served_locally_with_its_pinned_distribution():
     )
 
 
-def test_entity_search_tool_and_workbench_read_same_graph(tmp_path):
+def test_entity_search_tool_and_workbench_read_same_records(tmp_path):
     settings = _settings(tmp_path)
     service = WorkbenchEventService(settings, project_root=ROOT)
     result = service.search_entities(text="server-01", entity_type="host")

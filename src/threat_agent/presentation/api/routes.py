@@ -64,7 +64,6 @@ class EventServicePort(Protocol):
     def data_sources(self, event_id: str | None = None) -> list: ...
     def data_samples(self, activity_type: str, limit: int = 20) -> list: ...
     def search_entities(self, *, text="", entity_type=None, limit=50, cursor=None) -> dict: ...
-    def entity_graph(self, *, limit=100, cursor=None) -> dict: ...
     def entity_detail(self, entity_ref: str, *, cursor=None, observation_cursor=None,
                       snapshot_cursor=None, alert_cursor=None, candidate_cursor=None) -> dict: ...
     def record_submitted_alert(self, raw_alert: dict[str, Any]) -> None: ...
@@ -163,12 +162,6 @@ def create_app(
     @app.get("/health")
     def health() -> dict[str, str]:
         return {"status": "ok"}
-
-    @app.get("/assets/vendor/cytoscape-3.35.0.min.js", include_in_schema=False)
-    def cytoscape_asset() -> FileResponse:
-        asset = Path(__file__).parent / "static" / "vendor" / "cytoscape-3.35.0.min.js"
-        return FileResponse(asset, media_type="application/javascript",
-                            headers={"Cache-Control": "public, max-age=31536000, immutable"})
 
     @app.get("/assets/vendor/vis-network-10.1.5.min.js", include_in_schema=False)
     def vis_network_asset() -> FileResponse:
@@ -682,23 +675,6 @@ def create_app(
         except ValueError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
 
-    @app.get("/api/data/graph")
-    def entity_graph(limit: int = 100, cursor: str | None = None) -> dict[str, Any]:
-        graph = getattr(event_service, "entity_graph", None)
-        if not callable(graph):
-            raise HTTPException(status_code=503, detail="Entity graph service is not configured")
-        try:
-            return graph(limit=limit, cursor=cursor)
-        except ValueError as error:
-            raise HTTPException(status_code=400, detail=str(error)) from error
-
-    @app.get("/api/data/graph-alerts")
-    def graph_alerts() -> dict[str, Any]:
-        read = getattr(event_service, "graph_alerts", None)
-        if not callable(read):
-            raise HTTPException(status_code=503, detail="Graph alerts are not configured")
-        return {"alerts": read()}
-
     @app.get("/api/data/entity")
     def entity_detail(entity_ref: str, cursor: str | None = None,
                       observation_cursor: str | None = None,
@@ -776,10 +752,10 @@ def create_app(
 
     @app.get("/workbench/events", response_class=HTMLResponse)
     def events_page() -> str:
-        if event_service is None:
-            raise HTTPException(status_code=503, detail="Event service is not configured")
         if case_preview:
             return pages.render_case_preview_events()
+        if event_service is None:
+            raise HTTPException(status_code=503, detail="Event service is not configured")
         return pages.render_events()
 
     @app.get("/workbench/events/{event_id}", response_class=HTMLResponse)
@@ -849,12 +825,6 @@ def create_app(
             runs_html=detail.get("runs_html") or "",
             launch_html=detail.get("launch_html") or "",
         )
-
-    @app.get("/workbench/data", response_class=HTMLResponse)
-    def data_page() -> str:
-        if event_service is None:
-            raise HTTPException(status_code=503, detail="Event service is not configured")
-        return pages.render_data_browser([])
 
     @app.get("/workbench/settings", response_class=HTMLResponse)
     def settings_page() -> str:

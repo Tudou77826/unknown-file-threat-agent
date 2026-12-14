@@ -872,7 +872,6 @@ def shell(title: str, active: str, content: str, sub: str = "", approvals_count:
           content_class: str = "") -> str:
     icons = {
         "events": '<path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/>',
-        "data": '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/>',
         "workbench": '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
         "cases": '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>',
         "approvals": '<path d="M16 11l4 4-4 4M8 5L4 9l4 4"/>',
@@ -950,29 +949,39 @@ def render_case_preview_events() -> str:
 <div id="case-event-list"><div class="skel"></div></div>
 <script>
 async function loadCaseEvents(){
-  const {ok,data,error}=await safeFetch('/api/data/graph-alerts');
-  if(!ok){showError('case-event-error',error,loadCaseEvents);return}
-  const alerts=data.alerts||[];
-  $('case-event-list').innerHTML=alerts.map(a=>
+  const {ok,data,error}=await safeFetch('/api/case-demo');
+  const list=$('case-event-list');
+  if(!ok){list.innerHTML='';showError('case-event-error',error,loadCaseEvents);return}
+  const a=data.alert,run=data.active_run_id||data.latest_run_id;
+  const link=run?'<a class="btn ghost small" href="/workbench/runs/'+encodeURIComponent(run)+'">'+
+    (data.active_run_id?'查看进行中的调查':'查看最近调查')+'</a>':'';
+  list.innerHTML=
     '<div class="card"><h2>未知文件 <span class="pill warn">未知分类</span></h2>'+
     '<table class="field-table"><tbody>'+
     '<tr><td>主机</td><td>'+esc(a.host_ref||'—')+'</td></tr>'+
     '<tr><td>文件</td><td class="mono">'+esc(a.file_path||'—')+'</td></tr>'+
     '<tr><td>文件摘要</td><td class="mono">'+esc(a.file_hash?.digest||'—')+'</td></tr>'+
     '<tr><td>发现时间</td><td>'+esc(a.detected_at||'—')+'</td></tr></tbody></table>'+
-    '<p><a class="btn primary small" href="/workbench/data">查看场景并开始调查</a></p></div>'
-  ).join('')||'<div class="card"><p class="muted">当前案例没有未知文件事件。</p></div>';
+    '<p>'+(data.active_run_id?'':'<button class="btn small" id="case-launch">发起调查</button> ')+link+'</p></div>';
+  const start=$('case-launch');
+  if(start)start.onclick=async()=>{
+    start.disabled=true;
+    const result=await safeFetch('/api/case-demo/investigate',{method:'POST'});
+    if(result.ok){location.href='/workbench/runs/'+encodeURIComponent(result.data.run_id);return}
+    toast(esc(result.error),'bad');
+    await loadCaseEvents();
+  };
 }
 loadCaseEvents();
 </script>"""
-    return shell("安全事件", "events", body.strip(), sub="未知文件 · 案例演示")
+    return shell("场景数据集", "events", body.strip(), sub="未知文件 · 案例演示")
 
 
 def render_case_preview_unavailable(title: str, active: str) -> str:
     body = (
         '<div class="card"><h2>' + _html.escape(title) + '</h2>'
         '<p class="muted">当前案例演示尚未接入此功能。</p>'
-        '<a class="btn primary small" href="/workbench/data">返回数据图谱</a> '
+        '<a class="btn primary small" href="/workbench/events">返回场景数据集</a> '
         '<a class="btn ghost small" href="/workbench">查看调查记录</a></div>'
     )
     return shell(title, active, body, sub="案例演示")
@@ -980,9 +989,8 @@ def render_case_preview_unavailable(title: str, active: str) -> str:
 
 def render_case_preview_runs() -> str:
     body = r"""
-<div class="card"><h2>案例调查</h2><p class="muted">从未知文件进入场景，查看数据并发起调查。</p>
-  <a class="btn primary small" href="/workbench/events">查看安全事件</a>
-  <a class="btn ghost small" href="/workbench/data">查看数据图谱</a></div>
+<div class="card"><h2>案例调查</h2><p class="muted">查看当前案例的未知文件告警并发起调查。</p>
+  <a class="btn primary small" href="/workbench/events">查看场景数据集</a></div>
 <div id="case-runs-error"></div>
 <div class="card"><h2>调查记录</h2><table><thead><tr><th>调查</th><th>状态</th><th>开始时间</th><th>报告</th></tr></thead>
   <tbody id="case-runs"><tr><td colspan="4"><div class="skel"></div></td></tr></tbody></table></div>
@@ -1645,12 +1653,6 @@ loadEventActivities();
     )
     return shell("数据集 · " + (esc(title)[:24] or esc(event_id)), "events", body,
                  sub=esc(detail.get("source") or ""))
-
-
-def render_data_browser(sources: list) -> str:
-    from .entity_graph import render_entity_graph
-
-    return shell("数据图谱", "data", render_entity_graph(), sub="实体、关系与来源")
 
 
 _CORPUS_DESC = {

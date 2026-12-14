@@ -149,8 +149,9 @@ def test_case_preview_navigation_uses_isolated_alerts_and_runs():
     events = client.get("/workbench/events")
     runs = client.get("/workbench")
     assert events.status_code == runs.status_code == 200
-    assert "/api/data/graph-alerts" in events.text
-    assert "查看场景并开始调查" in events.text
+    assert "/api/case-demo/investigate" in events.text and "发起调查" in events.text
+    assert "/workbench/events" in runs.text
+    assert "/workbench/data" not in events.text + runs.text
     assert "/api/runs" in runs.text
     assert "/api/investigations" not in runs.text
 

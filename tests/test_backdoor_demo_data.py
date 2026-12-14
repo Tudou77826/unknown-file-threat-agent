@@ -1,8 +1,7 @@
 from attack_lab import generate_backdoor_case
 from attack_lab.generate_backdoor_case import FILE_PATH, FILE_SHA256, PARTITION, generate
 from fastapi.testclient import TestClient
-from threat_agent.bootstrap.settings import AppSettings
-from threat_agent.bootstrap.workbench_bindings import WorkbenchEventService
+from attack_lab.preview_case_data import create_preview_app
 from threat_agent.case_management import SingleHostBoundaryPolicy
 from threat_agent.contracts import InvestigationToolLedger, Scope, ToolRuntimeContext
 from threat_agent.data_foundation import SQLiteActivityStore
@@ -10,10 +9,38 @@ from threat_agent.data_foundation.adapters.alert_store import SQLiteAlertStore
 from threat_agent.data_foundation.adapters.unified_investigation_data import SQLiteUnifiedInvestigationDataAdapter
 from threat_agent.judgment import InvestigationToolGateway
 from threat_agent.judgment.application.tool_observation import brief_result
-from threat_agent.presentation import InMemoryCaseReadStore
-from threat_agent.presentation.api.routes import create_app
-from threat_agent.presentation.api.case_graph_projection import project_single_conditions
+from types import SimpleNamespace
 import json
+
+
+def test_isolated_preview_launches_only_its_stored_alert_and_opens_investigation(tmp_path):
+    path = tmp_path / "case.sqlite"
+    generate(path, tmp_path / "records.jsonl")
+    calls = []
+
+    class Runs:
+        def list_runs(self):
+            return [SimpleNamespace(run=SimpleNamespace(run_id="run-1", started_at=1))] if calls else []
+
+        def is_run_active(self, run_id):
+            return run_id == "run-1"
+
+        def start_alert(self, payload):
+            calls.append(payload)
+            return "run-1"
+
+    with TestClient(create_preview_app(path, Runs())) as client:
+        assert client.get("/api/case-demo").json()["alert"]["file_path"] == FILE_PATH
+        assert "发起调查" in client.get("/workbench/events").text
+        assert "/workbench/events" in client.get("/workbench/settings").text
+        for url in ("/workbench/data", "/api/data/graph", "/api/data/graph-alerts",
+                    "/api/case-demo/run/run-1", "/api/events"):
+            assert client.get(url).status_code == 404
+        launch = client.post("/api/case-demo/investigate", json={"File_path": "/unrelated"})
+        assert launch.status_code == 202 and launch.json()["run_id"] == "run-1"
+        assert client.get("/api/case-demo").json()["active_run_id"] == "run-1"
+        assert client.post("/api/case-demo/investigate").status_code == 409
+        assert len(calls) == 1 and calls[0]["File_path"] == FILE_PATH and calls[0]["File_hash"] == FILE_SHA256
 
 
 def test_maintenance_task_reachable_via_asset_query_and_original_record(tmp_path):
@@ -105,14 +132,6 @@ def test_isolated_dataset_is_repeatable_and_queryable_through_investigation_tool
             for column in columns:
                 assert store.connection.execute(f"select count(*) from {table} where lower({column}) like '%backdoor%'").fetchone()[0] == 0
         data = SQLiteUnifiedInvestigationDataAdapter(store)
-        settings = AppSettings.load(env_file=tmp_path / "missing.env", environ={
-            "WORKBENCH_ALERT_ACTIVITY_STORE_PATH": str(path),
-            "THREAT_AGENT_API_KEY": "test-key", "MODEL_NAME": "test-model",
-        })
-        client = TestClient(create_app(InMemoryCaseReadStore(), event_service=WorkbenchEventService(settings, investigation_data=data)))
-        graph_alerts = client.get("/api/data/graph-alerts")
-        assert graph_alerts.status_code == 200
-        assert [a["file_path"] for a in graph_alerts.json()["alerts"]] == [FILE_PATH]
         context = ToolRuntimeContext(tenant_id="run", case_id="test", run_id="test", scope=Scope(host_ids=["ctrl-01"]))
         gateway = InvestigationToolGateway(data, SingleHostBoundaryPolicy(tenant_id="run", case_id="test", run_id="test"))
         ledger = InvestigationToolLedger()
@@ -182,15 +201,10 @@ def test_isolated_dataset_is_repeatable_and_queryable_through_investigation_tool
         assert "served_by" in {r.relation_type for r in rels}
         assert "configured_to_execute" in {r.relation_type for r in rels}
         assert "zone_contains_host" in {r.relation_type for r in data.find_relations("", hosts.entities[0].entity_ref)}
-        raw_activities = [json.loads(row[0]) for row in store.connection.execute("select payload_json from normalized_activities")]
-        rules = {item["condition"]: item["matches"] for item in project_single_conditions(
-            raw_activities, [a.model_dump(mode="json") for a in items])}
-        assert rules["未知文件事件"] == [{"host": "ctrl-01", "object": FILE_PATH, "count": 1}]
-        assert {item["host"] for item in rules["启用服务"]} == {"ctrl-01", "ctrl-02"}
-        assert {item["host"] for item in rules["连接目标端口 443"]} == {"ctrl-01", "ctrl-02"}
-        assert sum(item["count"] for item in rules["连接目标端口 443"]) == sum(
-            a.operation == "connect" and a.extension["source_data"].get("remote_port") == 443 for a in network
-        )
+        # Both hosts provide ordinary matches for these conditions. Only the alert identifies the file.
+        assert len({a.host_ref for a in services if a.operation == "enable"}) == 2
+        assert len({a.host_ref for a in network if a.operation == "connect"
+                    and a.extension["source_data"].get("remote_port") == 443}) == 2
         assert not any(word in output.read_text(encoding="utf-8").lower() for word in ("malicious", "attack_chain", "ground_truth"))
     finally:
         store.close()

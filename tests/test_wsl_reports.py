@@ -150,7 +150,9 @@ def test_workbench_selects_exact_alert_without_copying_or_leaking_rules(tmp_path
         assert [a["job_id"] for a in refreshed if a["runs"]] == ["another-job"]
         listing = client.get("/api/events").json()["events"]
         assert len(listing) == 3 and listing[0]["investigated"] == 1
-        assert not any(a["source_system"] == "workbench-manual" for a in events.graph_alerts())
+        with closing(sqlite3.connect(out / "activities.sqlite")) as db:
+            assert db.execute("SELECT count(*) FROM security_alerts WHERE source_system='workbench-manual'").fetchone()[0] == 0
+            assert db.execute("SELECT count(*) FROM security_alerts WHERE source_system='wsl-reports'").fetchone()[0] == 2
 
 
 @pytest.mark.parametrize("broken", ["sha256", "request_id", "client_port"])

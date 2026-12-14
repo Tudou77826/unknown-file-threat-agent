@@ -1523,31 +1523,6 @@ class WorkbenchEventService:
         with self._entity_data() as data:
             return data.search_entities(query).model_dump(mode="json")
 
-    def graph_alerts(self) -> list[dict[str, Any]]:
-        from ..data_foundation.adapters.alert_store import SQLiteAlertStore
-
-        store = SQLiteAlertStore(self._alert_activity_path())
-        try:
-            return [alert.model_dump(mode="json") for alert in store.search_alerts(limit=200).records]
-        finally:
-            store.close()
-
-    def entity_graph(self, *, limit=100, cursor=None) -> dict[str, Any]:
-        """Return source-specific entities and their observed relationships."""
-        from ..contracts import SearchEntitiesInput
-
-        with self._entity_data() as data:
-            page = data.search_entities(SearchEntitiesInput(limit=limit, cursor=cursor))
-            relations = {}
-            for entity in page.entities:
-                for relation in data.find_relations(self.tenant_id, entity.entity_ref):
-                    relations[relation.relation_id] = relation
-            return {
-                "entities": [item.model_dump(mode="json") for item in page.entities],
-                "relations": [item.model_dump(mode="json") for item in relations.values()],
-                "next_cursor": page.next_cursor,
-            }
-
     def entity_detail(self, entity_ref: str, *, cursor=None, observation_cursor=None,
                       snapshot_cursor=None, alert_cursor=None, candidate_cursor=None) -> dict[str, Any]:
         from ..data_foundation.adapters.global_refs import split_reference

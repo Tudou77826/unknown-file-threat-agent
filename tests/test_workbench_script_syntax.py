@@ -30,12 +30,8 @@ NODE = shutil.which("node")
 # Pages that render without any injected service (pure presentation).
 STATIC_PAGES = {
     "/workbench/events": pages.render_events,
-    "/workbench/data": lambda: pages.render_data_browser(
-        [
-            {"activity_type": "process", "count": 3, "first": "2026-04-23T03:17:13Z", "last": "2026-04-23T04:00:00Z"},
-            {"activity_type": "network", "count": 2, "first": "2026-04-23T03:17:13Z", "last": "2026-04-23T04:00:00Z"},
-        ]
-    ),
+    "preview/events": pages.render_case_preview_events,
+    "preview/runs": pages.render_case_preview_runs,
     "/workbench/compare": lambda: pages.render_compare("run-a", "run-b"),
     "/workbench/settings": lambda: pages.render_settings(
         {"items": [("研判模型", "m")], "knowledge_adapter": "reference"}
