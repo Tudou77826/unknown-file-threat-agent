@@ -190,9 +190,9 @@ def test_cross_host_alone_cannot_score_unverified_bait(tmp_path):
 
 # -- CostEfficiency ------------------------------------------------------------
 
-def test_cost_is_informational():
+def test_cost_is_informational(tmp_path):
     score = CostEfficiencyScorer().score(
-        _record(Path("."), judgment=None, metrics={"tool_calls": 12, "total_tokens": 3400}),
+        _record(tmp_path, judgment=None, metrics={"tool_calls": 12, "total_tokens": 3400}),
         _case(),
     )
     assert score.passed is None

@@ -261,12 +261,12 @@ def _scored(runner_records, scorer_results):
     }
 
 
-def test_summarize_pass_at_k_partial_never_counts():
+def test_summarize_pass_at_k_partial_never_counts(tmp_path):
     cases = {"a": _case("a"), "b": _case("b")}
-    ra1 = _run_with_artifact(Path("."), "a", "v1")
-    ra2 = _run_with_artifact(Path("."), "a", "v2")
-    rb1 = _run_with_artifact(Path("."), "b", "v3")
-    rb2 = _run_with_artifact(Path("."), "b", "v4")
+    ra1 = _run_with_artifact(tmp_path, "a", "v1")
+    ra2 = _run_with_artifact(tmp_path, "a", "v2")
+    rb1 = _run_with_artifact(tmp_path, "b", "v3")
+    rb2 = _run_with_artifact(tmp_path, "b", "v4")
     ra1.run_id, ra2.run_id = build_run_id("a", {}, 1), build_run_id("a", {}, 2)
     rb1.run_id, rb2.run_id = build_run_id("b", {}, 1), build_run_id("b", {}, 2)
 
@@ -275,18 +275,18 @@ def test_summarize_pass_at_k_partial_never_counts():
 
     report = summarize(records, cases, scores)
     by_case = {c["case_id"]: c for c in report["cases"]}
-    # case a: 3 过 1 不过 → pass^k 不通过
+    # case a: 两轮中仅一轮通过，未满足 pass^k。
     assert by_case["a"]["pass_at_k"] == {"k": 2, "all_epochs_passed": False}
     assert by_case["b"]["pass_at_k"]["all_epochs_passed"] is True
 
 
-def test_error_epoch_fails_the_case_no_vacuous_pass():
+def test_error_epoch_fails_the_case_no_vacuous_pass(tmp_path):
     """工程师复核裁决：没有结果不能算通过——error 的 epoch 不得因空评分被
     空真判过；整个案例因此不通过，且计入通过率分母（有 ok 轮）。"""
     cases = {"a": _case("a")}
-    ok_run = _run_with_artifact(Path("."), "a", "v")
+    ok_run = _run_with_artifact(tmp_path, "a", "v")
     ok_run.run_id = build_run_id("a", {}, 1)
-    bad_run = _run_with_artifact(Path("."), "a", "v", status="error")
+    bad_run = _run_with_artifact(tmp_path, "a", "v", status="error")
     bad_run.run_id = build_run_id("a", {}, 2)
     scores = _scored([ok_run], [(1.0, True)])
 
@@ -296,12 +296,12 @@ def test_error_epoch_fails_the_case_no_vacuous_pass():
     assert report["totals"]["pass_rate_over_ok"] == 0.0
 
 
-def test_all_error_case_stays_out_of_pass_rate_denominator():
+def test_all_error_case_stays_out_of_pass_rate_denominator(tmp_path):
     """纯失败案例（无任何 ok 轮）仍排除在通过率分母之外。"""
     cases = {"a": _case("a"), "b": _case("b")}
-    ok_run = _run_with_artifact(Path("."), "a", "v")
+    ok_run = _run_with_artifact(tmp_path, "a", "v")
     ok_run.run_id = build_run_id("a", {}, 1)
-    bad_only = _run_with_artifact(Path("."), "b", "v", status="error")
+    bad_only = _run_with_artifact(tmp_path, "b", "v", status="error")
     bad_only.run_id = build_run_id("b", {}, 1)
     scores = _scored([ok_run], [(1.0, True)])
 

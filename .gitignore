@@ -8,8 +8,6 @@ outputs/
 .venv/
 log/
 /log
-/a-v*.json
-/b-v*.json
 /attack_lab.tar.gz
 /bb6diag.sh
 downloads/
