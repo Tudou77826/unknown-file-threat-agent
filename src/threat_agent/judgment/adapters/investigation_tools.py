@@ -11,6 +11,7 @@ from typing import Any, Callable
 
 from ...contracts import (
     ActivityMetricResult,
+    ActivityQueryResult,
     AssetActivitiesInput,
     AuthenticationActivitiesInput,
     AssetActivityQuery,
@@ -43,7 +44,11 @@ from ...contracts import (
     ToolRuntimeContext,
 )
 from ...contracts.situational_awareness import AlertClueQueryResult, AlertQuery, SearchAlertsInput
-from ...data_foundation import DataAccessError, EntityTimelineQuery, InvestigationDataPort, UnsupportedDataQuery
+from ...contracts.extension_tools import ToolObservation
+from ...data_foundation import (
+    DataAccessError, DataQueryFailed, EntityTimelineQuery, InvestigationDataPort, UnsupportedDataQuery,
+)
+from ..application.tool_registry import BUILTINS, ToolRegistry
 from ..application.report_validation import is_external_assessment
 from ..application.boundary import BoundaryViolationError, InvestigationBoundaryPort
 
@@ -116,29 +121,18 @@ class InvestigationToolGateway:
     result can never reach the ledger, events or the model context.
     """
 
-    tool_names = (
-        "query_related_alerts",
-        "query_process_activities",
-        "query_network_activities",
-        "query_socket_activities",
-        "query_file_activities",
-        "query_service_activities",
-        "query_package_activities",
-        "query_asset_activities",
-        "query_authentication_activities",
-        "query_extension_activities",
-        "search_entities",
-        "explore_entity",
-        "get_raw_records",
-        "calculate_activity_metrics",
-    )
+    tool_names = BUILTINS.names
 
     def __init__(
         self,
         data: InvestigationDataPort,
         boundary: InvestigationBoundaryPort,
         event_sink: Callable[[str, str, dict[str, Any] | None], None] | None = None,
+        *,
+        registry: ToolRegistry = BUILTINS,
     ):
+        self.registry = registry
+        self.tool_names = registry.names
         self.data = data
         self.boundary = boundary
         self.event_sink = event_sink or (lambda _kind, _message, _details=None: None)
@@ -157,13 +151,35 @@ class InvestigationToolGateway:
     ) -> Any:
         if tool_name not in self.tool_names:
             raise KeyError(f"Unknown investigation data tool: {tool_name}")
-        arguments = _normalize_arguments(dict(arguments or {}))
-        handler = getattr(self, tool_name)
+        extension = self.registry.extensions.get(tool_name)
+        arguments = dict(arguments or {})
+        if extension is None:
+            arguments = _normalize_arguments(arguments)
         started = time.perf_counter()
         try:
             with self._ledger_lock:
                 self.boundary.authorize_call(context, ledger, tool_name, arguments)
-            result = handler(arguments, context, ledger)
+            if extension is None:
+                result = getattr(self, tool_name)(arguments, context, ledger)
+            else:
+                parsed = extension.input_model.model_validate(arguments)
+                arguments = parsed.model_dump(mode="json")
+                try:
+                    result = extension.execute(parsed, context.model_copy(deep=True))
+                except UnsupportedDataQuery:
+                    raise UnsupportedDataQuery(f"Unsupported tool: {tool_name}") from None
+                except Exception:
+                    raise DataQueryFailed(f"Business query failed: {tool_name}") from None
+                if isinstance(result, ActivityQueryResult):
+                    # The source partition on a record can differ from the run tenant.
+                    # The query and every evidence reference must belong to this run.
+                    identity = (context.tenant_id, context.case_id, context.run_id, result.query_id)
+                    if any((ref.tenant_id, ref.case_id, ref.run_id, ref.query_id) != identity
+                           for ref in result.evidence_references):
+                        raise DataQueryFailed(f"Invalid business evidence identity: {tool_name}")
+                    result = self._exclude_assessments(result)
+                elif not isinstance(result, ToolObservation):
+                    raise DataQueryFailed(f"Unexpected result type: {tool_name}")
             with self._ledger_lock:
                 self.boundary.validate_result(context, ledger, tool_name, result)
                 self._record_result(context, ledger, tool_name, result)
@@ -236,7 +252,7 @@ class InvestigationToolGateway:
                     refs.update(alias.source_id for alias in identity.aliases)
             return refs
 
-        if tool_name in _DOMAIN_TOOLS:
+        if isinstance(result, ActivityQueryResult):
             ledger.query_results.append(result)
             extend_activities(result.activities)
         elif tool_name == "explore_entity":
@@ -341,6 +357,10 @@ class InvestigationToolGateway:
             },
         )
         result = getattr(self.data, f"query_{activity_type}")(query)
+        return self._exclude_assessments(result)
+
+    @staticmethod
+    def _exclude_assessments(result):
         activities = [item for item in result.activities if not is_external_assessment(item)]
         removed = len(result.activities) - len(activities)
         if not removed:

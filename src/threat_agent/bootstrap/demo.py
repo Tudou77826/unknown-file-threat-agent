@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack, contextmanager
 import json
 import time
 from pathlib import Path
@@ -28,6 +29,7 @@ from ..data_foundation.adapters.alert_store import SQLiteAlertStore
 from ..data_foundation.adapters.unified_investigation_data import SQLiteUnifiedInvestigationDataAdapter
 from ..data_foundation.application import initialize_reference_demo, reference_activity_store_path
 from ..data_foundation.ports import InvestigationDataPort
+from ..judgment.application.tool_registry import BUILTINS, ToolRegistry
 from ..judgment import (
     InvestigationToolGateway,
     ReportGroundingValidator,
@@ -411,6 +413,7 @@ def assemble_investigation_run(
     response_context_port=None,
     visible_sources=None,
     investigation_data: InvestigationDataPort | None = None,
+    registry: ToolRegistry = BUILTINS,
     stop_event=None,
     skills_dir: Path | None = None,
 ) -> ReferenceRunAssembly:
@@ -449,6 +452,7 @@ def assemble_investigation_run(
         investigation_data,
         boundary_policy,
         event_sink=emit,
+        registry=registry,
     )
     judgment_model = build_judgment_model(settings)
     summarizer_model = build_judgment_model(settings)
@@ -562,6 +566,7 @@ def assemble_reference_run(
     stop_event=None,
     activity_store_path: Path | None = None,
     investigation_data: InvestigationDataPort | None = None,
+    registry: ToolRegistry = BUILTINS,
 ) -> ReferenceRunAssembly:
     emit = emit or (lambda _kind, _message, _details=None: None)
     dataset_version = dataset_version or settings.demo.dataset_version
@@ -592,7 +597,7 @@ def assemble_reference_run(
                 store, dataset_id=dataset_id, dataset_version=dataset_version, profile=profile,
             ) if activity_store_path is None and investigation_data is None else None),
             visible_sources=None if activity_store_path is not None or investigation_data is not None else set(profile.visible_sources),
-            investigation_data=investigation_data,
+            investigation_data=investigation_data, registry=registry,
         )
     except Exception:
         if activity_store is not None:
@@ -629,6 +634,7 @@ def run_demo_profile(
     stop_event=None,
     activity_store_path: Path | None = None,
     investigation_data: InvestigationDataPort | None = None,
+    registry: ToolRegistry = BUILTINS,
 ) -> ProfileComparisonItem:
     emit = emit or (lambda _kind, _message, _details=None: None)
     dataset_version = dataset_version or settings.demo.dataset_version
@@ -653,7 +659,7 @@ def run_demo_profile(
         trace_handler=trace_handler,
         stop_event=stop_event,
         activity_store_path=activity_store_path,
-        investigation_data=investigation_data,
+        investigation_data=investigation_data, registry=registry,
     )
     try:
         state = assembly.state
@@ -794,15 +800,82 @@ def build_all_comparisons(settings: AppSettings) -> dict[str, DemoComparisonRead
         store.close()
 
 
+@contextmanager
+def workbench_application(settings: AppSettings):
+    """Use one provider for admission, data browsing, execution and checkpoint recovery."""
+    with ExitStack() as stack:
+        from .eval_workbench import EvalOverviewService
+        from .skill_tools import build_skills_overview
+        from .workbench_bindings import (
+            build_alert_intake,
+            build_approval_service,
+            build_debug_service,
+            build_event_service,
+            build_settings_overview,
+            build_knowledge_overview,
+            build_model_service_settings,
+            build_run_service,
+        )
+
+        from .plugins import installed_plugins
+
+        provider, registry = stack.enter_context(installed_plugins(settings))
+        data = provider.data if provider else None
+        run_service = build_run_service(
+            settings, project_root=PROJECT_ROOT, investigation_data=data, registry=registry,
+        )
+        stack.callback(run_service.close, wait=provider is not None)
+        alert_intake = build_alert_intake(settings, run_service, data)
+        if alert_intake is not None:
+            stack.callback(alert_intake.close)
+        app = create_app(
+            InMemoryCaseReadStore(),
+            None,
+            run_service,
+            build_approval_service(settings, run_service),
+            build_debug_service(settings, run_service)
+            if settings.workbench.debug_enabled
+            else None,
+            build_knowledge_overview(settings),
+            build_event_service(settings, investigation_data=data,
+                                browser=provider.browser if provider else None),
+            build_settings_overview(settings),
+            build_model_service_settings(settings, project_root=PROJECT_ROOT),
+            alert_intake=alert_intake,
+            skills_overview=build_skills_overview(PROJECT_ROOT / "investigation_skills"),
+            eval_service=EvalOverviewService(PROJECT_ROOT / "outputs" / "eval"),
+        )
+        if alert_intake is not None:
+            from ..case_management import AlertIntakePoller
+
+            poller = AlertIntakePoller(alert_intake, settings.intake.interval_seconds)
+            poller.start()
+            stack.callback(poller.stop, wait=provider is not None)
+        yield app
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run the controlled data-quality comparison demo")
     parser.add_argument("--database", help="Reference SQLite database path")
     parser.add_argument("--output", help="Write all comparison read models to this JSON file")
-    parser.add_argument("--serve", action="store_true", help="Serve read-only comparison pages")
+    parser.add_argument("--serve", action="store_true", help="Serve the investigation workbench")
+    parser.add_argument("--check-provider", action="store_true", help="Check external reads without starting a run")
     args = parser.parse_args()
     settings = AppSettings.load(cli_overrides={"DEMO_DATA_STORE_PATH": args.database})
+    if args.check_provider:
+        from .plugins import check_provider
+
+        if args.serve or args.output:
+            parser.error("--check-provider is a standalone read-only check")
+        try:
+            print(check_provider(settings), flush=True)
+        except (TypeError, ValueError, RuntimeError) as error:
+            parser.error(str(error))
+        return
     print(format_effective_settings(settings), flush=True)
-    comparisons = build_all_comparisons(settings)
+    if settings.workbench.data_provider != "local" and (not args.serve or args.output):
+        parser.error("External providers require --serve and do not generate demo comparisons")
+    comparisons = build_all_comparisons(settings) if not args.serve or args.output else {}
     output = Path(args.output).resolve() if args.output else None
     if output:
         output.parent.mkdir(parents=True, exist_ok=True)
@@ -817,50 +890,8 @@ def main() -> None:
     if args.serve:
         import uvicorn
 
-        from .eval_workbench import EvalOverviewService
-        from .skill_tools import build_skills_overview
-        from .workbench_bindings import (
-            build_alert_intake,
-            build_approval_service,
-            build_debug_service,
-            build_event_service,
-            build_settings_overview,
-            build_knowledge_overview,
-            build_model_service_settings,
-            build_run_service,
-        )
-
-        run_service = build_run_service(settings, project_root=PROJECT_ROOT)
-        alert_intake = build_alert_intake(settings, run_service, None)
-        app = create_app(
-            InMemoryCaseReadStore(),
-            None,
-            run_service,
-            build_approval_service(settings, run_service),
-            build_debug_service(settings, run_service)
-            if settings.workbench.debug_enabled
-            else None,
-            build_knowledge_overview(settings),
-            build_event_service(settings),
-            build_settings_overview(settings),
-            build_model_service_settings(settings, project_root=PROJECT_ROOT),
-            alert_intake=alert_intake,
-            skills_overview=build_skills_overview(PROJECT_ROOT / "investigation_skills"),
-            eval_service=EvalOverviewService(PROJECT_ROOT / "outputs" / "eval"),
-        )
-        poller = None
-        if alert_intake is not None:
-            from ..case_management import AlertIntakePoller
-
-            poller = AlertIntakePoller(alert_intake, settings.intake.interval_seconds)
-            poller.start()
-        try:
+        with workbench_application(settings) as app:
             uvicorn.run(app, host=settings.presentation.host, port=settings.presentation.port)
-        finally:
-            if poller is not None:
-                poller.stop()
-            if alert_intake is not None:
-                alert_intake.close()
     else:
         summary = {
             key: [

@@ -145,6 +145,9 @@ class ObservabilitySettings(FrozenSettings):
 
 
 class WorkbenchSettings(FrozenSettings):
+    data_provider: str = Field(default="local", pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
+    provider_config: Path | None = None
+    tool_packs: tuple[str, ...] = ()
     debug_enabled: bool = True
     # Data plane for real alert intake (Feature 17 M2). The intake channel is
     # engine-ready here; swapping in production telemetry is Feature 01 scope.
@@ -215,6 +218,10 @@ class AppSettings(FrozenSettings):
             resolved = Path(str(raw))
             return resolved if resolved.is_absolute() else PROJECT_ROOT / resolved
 
+        provider = str(get("SECAGENT_DATA_PROVIDER", "local"))
+        state_dir = PROJECT_ROOT / "outputs"
+        if provider != "local":
+            state_dir = state_dir / "providers" / provider
         common_api_key = get("THREAT_AGENT_API_KEY", None, "SILICONFLOW_API_KEY")
         common_base_url = get("THREAT_AGENT_API_BASE", "https://api.siliconflow.cn/v1")
         common_provider = get("THREAT_AGENT_MODEL_PROVIDER", "openai")
@@ -291,7 +298,7 @@ class AppSettings(FrozenSettings):
                 backend=get("THREAT_AGENT_CHECKPOINT_BACKEND", "sqlite"),
                 path=path(
                     "THREAT_AGENT_CHECKPOINT_PATH",
-                    PROJECT_ROOT / "outputs" / "checkpoint.sqlite",
+                    state_dir / "checkpoint.sqlite",
                 ),
             ),
             graph=GraphSettings(
@@ -341,7 +348,7 @@ class AppSettings(FrozenSettings):
                     "DEMO_DATA_STORE_PATH", PROJECT_ROOT / "outputs" / "demo-reference.sqlite"
                 ),
                 runtime_store_path=path(
-                    "DEMO_RUNTIME_STORE_PATH", PROJECT_ROOT / "outputs" / "investigation-runtime.sqlite"
+                    "DEMO_RUNTIME_STORE_PATH", state_dir / "investigation-runtime.sqlite"
                 ),
                 dataset_version=get("DEMO_DATASET_VERSION", "2026.08.1"),
                 data_profile=get("DEMO_DATA_PROFILE", "l3-attribution-and-assets"),
@@ -355,6 +362,9 @@ class AppSettings(FrozenSettings):
                 backend=get("OBSERVABILITY_BACKEND", "none"),
             ),
             workbench=WorkbenchSettings(
+                data_provider=provider,
+                provider_config=path("SECAGENT_PROVIDER_CONFIG"),
+                tool_packs=tuple(x.strip() for x in str(get("SECAGENT_TOOL_PACKS", "")).split(",") if x.strip()),
                 debug_enabled=get("WORKBENCH_DEBUG_ENABLED", True),
                 alert_activity_store_path=path(
                     "WORKBENCH_ALERT_ACTIVITY_STORE_PATH",
@@ -368,7 +378,7 @@ class AppSettings(FrozenSettings):
                 alert_limit=int(get("THREAT_AGENT_INTAKE_ALERT_LIMIT", 50)),
                 state_path=path(
                     "THREAT_AGENT_INTAKE_STATE_PATH",
-                    PROJECT_ROOT / "outputs" / "intake-state.sqlite",
+                    state_dir / "intake-state.sqlite",
                 ),
                 host_ids=[
                     item.strip()
@@ -526,6 +536,11 @@ def format_effective_settings(settings: AppSettings) -> str:
             mark("adapter", settings.knowledge.adapter, defaults.knowledge.adapter),
             mark("profile", settings.knowledge.reference_profile, defaults.knowledge.reference_profile),
             mark("timeout", f"{settings.knowledge.timeout_seconds:g}s", f"{defaults.knowledge.timeout_seconds:g}s"),
+        ]),
+        "[数据] "
+        + "  ".join([
+            mark("provider", settings.workbench.data_provider, "local"),
+            mark("tool_packs", ",".join(settings.workbench.tool_packs) or "-", "-"),
         ]),
         "[演示] "
         + "  ".join([

@@ -50,6 +50,7 @@ class SQLiteInvestigationRuntimeStore:
                     payload_json TEXT NOT NULL, PRIMARY KEY (tenant_id, run_id, artifact_type),
                     FOREIGN KEY (tenant_id, run_id) REFERENCES investigation_runs(tenant_id, run_id)
                 );
+                CREATE INDEX IF NOT EXISTS idx_runtime_case ON investigation_runs(tenant_id, case_id);
                 CREATE INDEX IF NOT EXISTS idx_runtime_status ON investigation_runs(tenant_id, status, stage);
                 CREATE INDEX IF NOT EXISTS idx_operational_event_type ON operational_events(tenant_id, run_id, event_type, sequence);
                 CREATE INDEX IF NOT EXISTS idx_audit_action ON audit_events(tenant_id, run_id, action, sequence);
@@ -110,6 +111,24 @@ class SQLiteInvestigationRuntimeStore:
             )
             for row in rows
         ]
+
+    def case_history(self, tenant_id: str, case_ids: list[str]) -> dict[str, list[dict[str, str]]]:
+        """Load only the run links needed for the current alert page, newest first."""
+        if not case_ids:
+            return {}
+        slots = ",".join("?" for _ in case_ids)
+        with self._lock:
+            rows = self.connection.execute(
+                "SELECT case_id, run_id, status FROM investigation_runs "
+                f"WHERE tenant_id=? AND case_id IN ({slots}) ORDER BY rowid DESC",
+                (tenant_id, *case_ids),
+            ).fetchall()
+        history = {}
+        for row in rows:
+            history.setdefault(row["case_id"], []).append(
+                {"run_id": row["run_id"], "status": row["status"]}
+            )
+        return history
 
     def next_operational_sequence(self, tenant_id: str, run_id: str) -> int:
         with self._lock:

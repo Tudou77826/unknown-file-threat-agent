@@ -47,7 +47,7 @@ from ..judgment import (
     BoundaryViolationError as BusinessViolation,
     InvestigationToolGateway,
 )
-from ..judgment.application.data_tool_planner import TOOL_DEFINITIONS, TOOL_EXAMPLES, describe_investigation_tool
+from ..judgment.application.tool_registry import BUILTINS
 from ..judgment.application.tool_observation import brief_result
 from ..judgment.domain.models import Budget
 
@@ -121,6 +121,8 @@ def investigation_gateway_tools(
 ) -> list[StructuredTool]:
     """Executing tools over the gateway, sharing the planner's tool catalog."""
 
+    registry = getattr(gateway, "registry", BUILTINS)
+
     def build(name: str, schema: type, description: str) -> StructuredTool:
         def invalid_arguments(error) -> str:
             issues = [
@@ -130,7 +132,7 @@ def investigation_gateway_tools(
             return json.dumps({
                 "error": "tool_input_rejected", "error_type": "ValidationError",
                 "message": "工具参数不符合要求", "issues": issues,
-                "parameter_example": TOOL_EXAMPLES[name],
+                "parameter_example": registry.examples[name],
                 "example_note": "示例中的标识仅作格式演示，须使用实际查询结果。",
             }, ensure_ascii=False)
 
@@ -157,7 +159,7 @@ def investigation_gateway_tools(
                 if isinstance(error, DataAccessError):
                     failure["query_conditions"] = json.loads(json.dumps(arguments, default=str))
                 if error_code == "tool_input_rejected":
-                    failure["parameter_example"] = TOOL_EXAMPLES[name]
+                    failure["parameter_example"] = registry.examples[name]
                     failure["example_note"] = "示例中的标识仅作格式演示，须使用实际查询结果。"
                 return failure
             return result.model_dump(mode="json")
@@ -165,14 +167,14 @@ def investigation_gateway_tools(
         return StructuredTool.from_function(
             func=execute,
             name=name,
-            description=describe_investigation_tool(name, description),
+            description=registry.describe(name, description),
             args_schema=schema,
             handle_validation_error=invalid_arguments,
         )
 
     return [
         build(name, schema, description)
-        for name, schema, description in TOOL_DEFINITIONS
+        for name, schema, description in registry.definitions
         if name != "finish_investigation"
     ]
 

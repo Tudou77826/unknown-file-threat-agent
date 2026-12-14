@@ -5,6 +5,7 @@ from typing import Annotated, Any, Literal, TypeAlias
 from pydantic import Field
 
 from ...contracts.evidence import Entity, Scope
+from ...contracts.investigation_tools import InvestigationToolName
 from ...contracts import InvestigationReport, InvestigationToolLedger, KnowledgeItem
 from ...contracts.investigation import CandidateVerdict
 from ...shared import StrictModel
@@ -45,13 +46,7 @@ class FinishRequest(StrictModel):
 
 class DataToolRequest(StrictModel):
     action_type: Literal["data_tool_request"] = "data_tool_request"
-    tool_name: Literal[
-        "query_related_alerts",
-        "query_process_activities", "query_network_activities", "query_socket_activities",
-        "query_file_activities", "query_service_activities", "query_package_activities",
-        "query_asset_activities", "query_authentication_activities", "query_extension_activities",
-        "search_entities", "explore_entity", "get_raw_records", "calculate_activity_metrics",
-    ]
+    tool_name: InvestigationToolName
     objective: str = Field(min_length=10)
     arguments: dict[str, Any] = Field(default_factory=dict)
     tool_call_id: str | None = None

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import Field, model_validator
 
@@ -14,22 +14,9 @@ from .entity_data import EntityObservation, EntitySnapshot
 from .situational_awareness import UnknownFileAlert
 
 
-InvestigationToolName = Literal[
-    "query_related_alerts",
-    "query_process_activities",
-    "query_network_activities",
-    "query_socket_activities",
-    "query_file_activities",
-    "query_service_activities",
-    "query_package_activities",
-    "query_asset_activities",
-    "query_authentication_activities",
-    "query_extension_activities",
-    "search_entities",
-    "explore_entity",
-    "get_raw_records",
-    "calculate_activity_metrics",
-]
+# Membership is checked by the per-deployment registry. Persisted traces remain
+# readable even if a previous provider is no longer installed.
+InvestigationToolName = Annotated[str, Field(pattern=r"^[a-zA-Z][a-zA-Z0-9_]{0,63}$")]
 
 BoundaryErrorCode = Literal[
     "single_host_required",

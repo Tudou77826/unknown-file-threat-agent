@@ -1,28 +1,14 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Callable, Literal
+from typing import Any, Callable
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from pydantic import Field
 
-from ...contracts import (
-    AssetActivitiesInput,
-    AuthenticationActivitiesInput,
-    CalculateActivityMetricsInput,
-    ExploreEntityInput,
-    ExtensionActivitiesInput,
-    FileActivitiesInput,
-    GetRawRecordsInput,
-    NetworkActivitiesInput,
-    PackageActivitiesInput,
-    ProcessActivitiesInput,
-    SearchEntitiesInput,
-    ServiceActivitiesInput,
-    SocketActivitiesInput,
-)
 from ...shared import StrictModel
-from ...contracts.situational_awareness import SearchAlertsInput
+from ...contracts.investigation_tools import InvestigationToolName
+from .tool_registry import BUILTINS, TOOL_DEFINITIONS, TOOL_EXAMPLES, ToolRegistry
 from ...shared.llm import invoke_llm
 from ...shared.tokenizer import estimate_messages_tokens
 from ..domain.models import (
@@ -33,7 +19,6 @@ from ..domain.models import (
 )
 from .report_validation import BEHAVIOR_JUDGMENT_RULE
 from .native_tool_calling import (
-    FinishInvestigationInput,
     build_native_tools,
     parse_tool_calls,
     serialize_messages,
@@ -43,12 +28,7 @@ from .native_tool_calling import (
 class DataToolSelection(StrictModel):
     """Legacy contract retained for stored events; online planning uses native tool calls."""
 
-    action: Literal[
-        "query_process_activities", "query_network_activities", "query_socket_activities",
-        "query_file_activities", "query_service_activities", "query_package_activities",
-        "query_asset_activities", "query_authentication_activities", "query_extension_activities", "search_entities", "explore_entity",
-        "get_raw_records", "calculate_activity_metrics", "query_related_alerts", "finish_investigation",
-    ]
+    action: InvestigationToolName
     objective: str = Field(default="执行下一步受控数据调查", min_length=10)
     arguments: dict[str, Any] = Field(default_factory=dict)
 
@@ -97,90 +77,17 @@ _COMPACTION_SYSTEM_PROMPT = (
 )
 
 
-# Model-facing tool catalog: (name, args_schema, description). Shared by the
-# non-executing planner catalog and by executing gateway bindings.
-TOOL_DEFINITIONS = [
-    ("query_related_alerts", SearchAlertsInput,
-     "查询安全告警线索。可按主机或时间过滤、分页；省略条件则不限制。"
-     "返回的告警为待验证线索，不能直接作为已证实证据或结论。"),
-    ("query_process_activities", ProcessActivitiesInput,
-     "查询进程活动：进程创建/执行/终止、父子关系、可执行文件与命令行。"),
-    ("query_network_activities", NetworkActivitiesInput,
-     "查询网络活动：进程发起/接受的连接、目标端点和协议。时间可省略；按进程筛选时可查看其跨天活动。"),
-    ("query_socket_activities", SocketActivitiesInput,
-     "查询 socket 活动：进程的收发字节与 socket 会话。"),
-    ("query_file_activities", FileActivitiesInput,
-     "查询文件活动：创建、写入、重命名、删除、执行和读取；支持按 file_refs 等过滤，"
-     "不直接按路径或哈希过滤。可先搜索文件实体获取引用，再按该引用查询。"),
-    ("query_service_activities", ServiceActivitiesInput,
-     "查询服务活动：systemd 等服务的定义、启用、启动与停止。"),
-    ("query_package_activities", PackageActivitiesInput,
-     "核对软件安装、升级、卸载等实际变更。包归属和签名记录不表示本次执行的行为。"),
-    ("query_authentication_activities", AuthenticationActivitiesInput,
-     "查询登录与账号会话事件：登入尝试（成功/失败）、su/sudo 切换账号的会话记录。"
-     "公钥/账号持久化类调查的关键半事实——'凭据被真实使用'由此证实。"),
-    ("query_asset_activities", AssetActivitiesInput,
-     "查询资产活动：主机环境、业务关键度、负责人和维护任务的批准上下文。"
-     "可按相关账号等 entity_refs 查找关联记录；同时设置 host_refs 与 entity_refs 时，"
-     "只返回同时满足两者的记录。查询同账号跨主机的维护记录时可省略 host_refs。"),
-    ("query_extension_activities", ExtensionActivitiesInput,
-     "查询其他类型的扩展活动，可包含应用会话、请求响应、维护任务及来源特有记录，可按主机、实体或时间过滤。扩展类型是完整标识且为精确匹配；"
-     "不认识具体标识时不要猜测 extension_schemas，先省略该字段查询并查看结果中的 extension_schema。"),
-    ("search_entities", SearchEntitiesInput,
-     "按实体类型或关键词查找主机、文件、进程、账号和网络端点等；返回实体引用，可继续探索关系及来源记录。"),
-    ("explore_entity", ExploreEntityInput,
-     "读取实体身份、关系、来源活动和资料，并返回其他来源中同名标识的候选线索。"
-     "资料未必带有观测时间，不能当作活动证据引用。"
-     "相关告警按主机标识匹配，只是待核实线索。"
-     "候选不是已确认的同一实体，可使用其 alias_ref 查询对应来源后再判断；"
-     "候选未列完时使用 candidate_cursor 翻页。"),
-    ("get_raw_records", GetRawRecordsInput,
-     "读取本次运行中已返回活动对应的原始记录。"),
-    ("calculate_activity_metrics", CalculateActivityMetricsInput,
-     "对本次运行已返回的活动执行进程树、连接模式、传输汇总或文件变更等确定性计算。"),
-    ("finish_investigation", FinishInvestigationInput,
-     "现有证据足以形成结论、继续查询没有信息增益或预算将耗尽时，结束调查并生成报告。"),
-]
-
-TOOL_EXAMPLES = {
-    "query_related_alerts": {"host_refs": ["host-a"], "limit": 20},
-    "query_process_activities": {"host_refs": ["host-a"], "operations": ["execute"]},
-    "query_network_activities": {"host_refs": ["host-a"], "protocols": ["tcp"]},
-    "query_socket_activities": {"host_refs": ["host-a"]},
-    "query_file_activities": {"host_refs": ["host-a"], "operations": ["write"]},
-    "query_service_activities": {"host_refs": ["host-a"], "operations": ["start"]},
-    "query_package_activities": {"host_refs": ["host-a"]},
-    "query_authentication_activities": {"host_refs": ["host-a"], "results": ["failure"]},
-    "query_asset_activities": {"entity_refs": ["<复制已查询到的账号实体引用>"]},
-    "query_extension_activities": {"host_refs": ["host-a"]},
-    "search_entities": {"text": "host-a", "entity_type": "host", "limit": 20},
-    "explore_entity": {"entity_ref": "<复制已查询到的实体引用>"},
-    "get_raw_records": {"activity_refs": ["<复制活动查询结果的 activity_id>"]},
-    "calculate_activity_metrics": {"operation": "connection_pattern", "activity_refs": ["<复制活动查询结果的 activity_id>"]},
-    "finish_investigation": {"objective": "现有证据已足够，结束调查并说明未确认事项"},
-}
-
-
 def describe_investigation_tool(name: str, description: str) -> str:
-    example = json.dumps(TOOL_EXAMPLES[name], ensure_ascii=False)
-    return description + " 参数示例：" + example + "；示例中的标识需替换为实际数据。"
+    return BUILTINS.describe(name, description)
 
 
-def investigation_tools() -> list:
-    """Return the exact schemas registered with the chat model.
-
-    Query tools are split by activity domain: each tool's name fixes the
-    domain, and its schema exposes only that domain's fields.
-    """
+def investigation_tools(registry: ToolRegistry = BUILTINS) -> list:
     return build_native_tools([
-        (name, schema, describe_investigation_tool(name, description))
-        for name, schema, description in TOOL_DEFINITIONS
+        (name, schema, registry.describe(name, description))
+        for name, schema, description in registry.definitions
     ])
 
 
-# Shared investigation planner system prompt.  The formal create_agent-based
-# middleware runtime is its production consumer; the native planner only
-# remains for low-level migration and regression coverage.
 PLANNER_SYSTEM_PROMPT = BEHAVIOR_JUDGMENT_RULE + (
     "你是未知文件安全调查的取证规划器。根据案件证据和历次工具返回，规划下一步调查动作，"
     "可以一次规划多个工具调用（按顺序执行）。"
@@ -253,8 +160,10 @@ class StructuredDataToolPlanner:
         *,
         context_window_tokens: int = 100000,
         output_reserve_tokens: int = 4096,
+        registry: ToolRegistry = BUILTINS,
     ):
-        self.tools = investigation_tools()
+        self.registry = registry
+        self.tools = investigation_tools(registry)
         self.model = model
         self.bound_model = model.bind_tools(
             self.tools,
@@ -309,13 +218,7 @@ class StructuredDataToolPlanner:
         if not response.tool_calls:
             return [self._finish(state, "模型未请求新的数据工具，使用现有调查结果生成研判报告")]
 
-        data_tool_names = {
-            "query_related_alerts",
-            "query_process_activities", "query_network_activities", "query_socket_activities",
-            "query_file_activities", "query_service_activities", "query_package_activities",
-            "query_asset_activities", "query_authentication_activities", "query_extension_activities", "search_entities", "explore_entity",
-            "get_raw_records", "calculate_activity_metrics",
-        }
+        data_tool_names = self.registry.names
         actions: list[InvestigationAction] = []
         for index, (name, arguments, call_id) in enumerate(parse_tool_calls(response)):
             if not call_id:
@@ -554,7 +457,7 @@ class StructuredDataToolPlanner:
             "explore_entity": "沿已知实体身份和关系继续调查关联活动与上下文",
             "get_raw_records": "读取已授权活动对应的原始记录以核对关键字段",
             "calculate_activity_metrics": "对已授权活动执行确定性计算以验证行为模式",
-        }[name]
+        }.get(name, "查询业务数据并核实相关活动记录")
 
     @classmethod
     def _finish(cls, state: InvestigationState, objective: str) -> FinishRequest:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from .tool_registry import BUILTINS
 from ..domain.models import (
     DataToolRequest,
     FinishRequest,
@@ -12,12 +13,7 @@ class PolicyError(RuntimeError):
     pass
 
 
-DATA_TOOL_NAMES = {
-    "query_process_activities", "query_network_activities", "query_socket_activities",
-    "query_file_activities", "query_service_activities", "query_package_activities",
-    "query_asset_activities", "query_authentication_activities", "query_extension_activities",
-    "query_related_alerts", "search_entities", "explore_entity", "get_raw_records", "calculate_activity_metrics",
-}
+DATA_TOOL_NAMES = frozenset(BUILTINS.names)
 
 
 def validate_action(
@@ -25,6 +21,7 @@ def validate_action(
     state: InvestigationState,
     *,
     data_tool_mode: bool = True,
+    tool_names=DATA_TOOL_NAMES,
 ) -> None:
     if (
         state.budget.iterations_used >= state.budget.max_iterations
@@ -33,7 +30,7 @@ def validate_action(
         raise PolicyError("Iteration budget exhausted")
 
     if isinstance(action, DataToolRequest):
-        if action.tool_name not in DATA_TOOL_NAMES:
+        if action.tool_name not in tool_names:
             raise PolicyError(f"Unknown LLM data tool: {action.tool_name}")
         return
 

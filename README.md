@@ -79,6 +79,12 @@ uv run threat-agent-demo --serve        # 入口名沿用历史，页面即工�
 `WORKBENCH_ALERT_ACTIVITY_STORE_PATH` 指定。该配置名沿用历史用途，现在保存实体、活动和告警；
 案件与运行信息仍分别使用其配置的存储文件。
 
+### 黄区数据接入和业务工具
+
+默认使用本地演练。通过 `SECAGENT_DATA_PROVIDER` 选择已安装的数据适配包，场景列表、活动概览、自动接入和调查读取同一个来源。`SECAGENT_TOOL_PACKS` 可独立启用业务工具。外部连接、表映射和业务实现留在黄区仓库。
+
+参见[接入、自检和升级步骤](docs/provider-v1.md)与[可独立安装的合成示例](examples/standalone_provider)。
+
 ### 导入 Linux 靶场采集包
 
 已有 `collect.sh` 采集包可导入同一数据层：

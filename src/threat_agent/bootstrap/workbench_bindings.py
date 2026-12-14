@@ -46,7 +46,10 @@ from ..data_foundation.adapters import (
 from ..data_foundation.application import initialize_reference_demo
 from ..data_foundation.ports import InvestigationDataPort
 from ..observability import TraceSink, build_trace_sink
+from ..judgment.application.tool_registry import BUILTINS, ToolRegistry
+from ..plugins.v1 import AlertBrowser
 from . import report_scenario
+from .external_events import ExternalEvents
 from .demo import (
     VERDICT_LABEL_ZH,
     _interrupt_value,
@@ -68,11 +71,13 @@ class ReferenceProfileExecution:
         project_root: Path = PROJECT_ROOT,
         trace_sink: TraceSink | None = None,
         investigation_data: InvestigationDataPort | None = None,
+        registry: ToolRegistry = BUILTINS,
     ):
         self.settings = settings
         self.project_root = project_root
         self.trace_sink = trace_sink
         self.investigation_data = investigation_data
+        self.registry = registry
 
     def execute(
         self, request: RunExecutionRequest, *, emit: Any, stop_event=None
@@ -107,7 +112,7 @@ class ReferenceProfileExecution:
                 run_id=request.run_id,
                 trace_handler=trace_handler,
                 activity_store_path=self.settings.workbench.alert_activity_store_path,
-                investigation_data=self.investigation_data,
+                investigation_data=self.investigation_data, registry=self.registry,
                 **({"stop_event": stop_event} if stop_event is not None else {}),
             )
         finally:
@@ -149,11 +154,13 @@ class AlertExecution:
         project_root: Path = PROJECT_ROOT,
         trace_sink: TraceSink | None = None,
         investigation_data: InvestigationDataPort | None = None,
+        registry: ToolRegistry = BUILTINS,
     ):
         self.settings = settings
         self.project_root = project_root
         self.trace_sink = trace_sink
         self.investigation_data = investigation_data
+        self.registry = registry
 
     def _trace_handler(self, request: RunExecutionRequest, emit):
         if self.trace_sink is None:
@@ -187,7 +194,7 @@ class AlertExecution:
                 emit=emit,
                 run_id=request.run_id,
                 trace_handler=self._trace_handler(request, emit),
-                investigation_data=self.investigation_data,
+                investigation_data=self.investigation_data, registry=self.registry,
                 **({"stop_event": stop_event} if stop_event is not None else {}),
             )
             emit("graph", "AI 已开始调查：正在建立案件上下文", {
@@ -243,6 +250,8 @@ def reference_case_resolver(settings: AppSettings, *, project_root: Path = PROJE
     run service; seeding the versioned reference store stays here."""
 
     def resolve(dataset_id: str, profile_id: str) -> str:
+        if settings.workbench.data_provider != "local":
+            raise KeyError("内置演练数据未在当前数据源启用")
         store = SQLiteReferenceDataStore(settings.demo.data_store_path)
         try:
             metadata = initialize_reference_demo(
@@ -296,8 +305,11 @@ def build_run_service(
     project_root: Path = PROJECT_ROOT,
     runtime_store=None,
     investigation_data: InvestigationDataPort | None = None,
+    registry: ToolRegistry = BUILTINS,
 ) -> RunService:
     if investigation_data is None:
+        if settings.workbench.data_provider != "local":
+            raise ValueError("Configured provider has not been loaded")
         store = SQLiteReferenceDataStore(settings.demo.data_store_path)
         try:
             initialize_reference_demo(
@@ -309,11 +321,11 @@ def build_run_service(
     sink = build_trace_sink(settings.observability.backend)
     execution = WorkbenchExecution(
         reference=ReferenceProfileExecution(
-            settings, project_root=project_root, trace_sink=sink, investigation_data=investigation_data
+            settings, project_root=project_root, trace_sink=sink, investigation_data=investigation_data, registry=registry,
         ),
         alert=AlertExecution(
             settings, project_root=project_root, trace_sink=sink,
-            investigation_data=investigation_data,
+            investigation_data=investigation_data, registry=registry,
         ),
     )
     return RunService(
@@ -344,6 +356,8 @@ def build_alert_intake(
     if not intake.enabled:
         return None
     if investigation_data is None:
+        if settings.workbench.data_provider != "local":
+            raise ValueError("Configured provider has not been loaded")
         from ..data_foundation.adapters.alert_store import SQLiteAlertStore
         from ..data_foundation.adapters.situational_awareness import SituationalAwarenessDataAdapter
 
@@ -376,6 +390,7 @@ def build_alert_intake(
             interval_seconds=intake.interval_seconds,
             max_runs_per_poll=intake.max_runs_per_poll,
             alert_limit=intake.alert_limit,
+            source_namespace=(settings.workbench.data_provider if settings.workbench.data_provider != "local" else None),
         ),
     )
 
@@ -402,10 +417,11 @@ class ReferenceCheckpointAccess(CheckpointPort):
     reference store, so debug access survives process restarts."""
 
     def __init__(self, settings: AppSettings, *, project_root: Path = PROJECT_ROOT,
-                 investigation_data: InvestigationDataPort | None = None):
+                 investigation_data: InvestigationDataPort | None = None, registry: ToolRegistry = BUILTINS):
         self.settings = settings
         self.project_root = project_root
         self.investigation_data = investigation_data
+        self.registry = registry
 
     def _assemble(self, request: RunExecutionRequest, emit):
         store = SQLiteReferenceDataStore(self.settings.demo.data_store_path)
@@ -419,7 +435,7 @@ class ReferenceCheckpointAccess(CheckpointPort):
                 emit=emit,
                 run_id=request.run_id,
                 activity_store_path=self.settings.workbench.alert_activity_store_path,
-                investigation_data=self.investigation_data,
+                investigation_data=self.investigation_data, registry=self.registry,
             )
         finally:
             store.close()
@@ -531,10 +547,12 @@ class AlertCheckpointAccess:
     def __init__(
         self, settings: AppSettings, *, project_root: Path = PROJECT_ROOT,
         investigation_data: InvestigationDataPort | None = None,
+        registry: ToolRegistry = BUILTINS,
     ):
         self.settings = settings
         self.project_root = project_root
         self.investigation_data = investigation_data
+        self.registry = registry
 
     def _request_alert(self, request: RunExecutionRequest) -> dict[str, Any]:
         from ..case_management import SQLiteInvestigationRuntimeStore
@@ -562,7 +580,7 @@ class AlertCheckpointAccess:
                 settings=self.settings,
                 emit=emit,
                 run_id=request.run_id,
-                investigation_data=self.investigation_data,
+                investigation_data=self.investigation_data, registry=self.registry,
             )
         except Exception:
             if activity_store is not None:
@@ -622,12 +640,13 @@ class WorkbenchCheckpointAccess(CheckpointPort):
     def __init__(
         self, settings: AppSettings, *, project_root: Path = PROJECT_ROOT,
         investigation_data: InvestigationDataPort | None = None,
+        registry: ToolRegistry = BUILTINS,
     ):
         self.reference = ReferenceCheckpointAccess(
-            settings, project_root=project_root, investigation_data=investigation_data,
+            settings, project_root=project_root, investigation_data=investigation_data, registry=registry,
         )
         self.alert = AlertCheckpointAccess(
-            settings, project_root=project_root, investigation_data=investigation_data,
+            settings, project_root=project_root, investigation_data=investigation_data, registry=registry,
         )
 
     def _impl(self, request: RunExecutionRequest) -> CheckpointPort:
@@ -657,7 +676,8 @@ def _workbench_checkpoints(settings: AppSettings, run_service: RunService):
         if isinstance(execution, WorkbenchExecution) and isinstance(execution.alert, AlertExecution)
         else None
     )
-    return WorkbenchCheckpointAccess(settings, investigation_data=data)
+    registry = getattr(getattr(execution, "alert", None), "registry", BUILTINS)
+    return WorkbenchCheckpointAccess(settings, investigation_data=data, registry=registry)
 
 
 def build_debug_service(settings: AppSettings, run_service: RunService):
@@ -714,11 +734,18 @@ class WorkbenchEventService:
     read-only browsing over the configured activity stores."""
 
     def __init__(self, settings: AppSettings, *, project_root: Path = PROJECT_ROOT,
-                 investigation_data: InvestigationDataPort | None = None):
+                 investigation_data: InvestigationDataPort | None = None,
+                 browser: AlertBrowser | None = None):
         self.settings = settings
         self.project_root = project_root
         self.tenant_id = settings.application.default_tenant
         self.investigation_data = investigation_data
+        if settings.workbench.data_provider != "local" and investigation_data is None:
+            raise ValueError("Configured provider has not been loaded")
+        self._external = ExternalEvents(
+            settings.workbench.data_provider, self.tenant_id, investigation_data,
+            browser if browser is not None else investigation_data, self._runtime_store,
+        ) if investigation_data is not None else None
         self._seed_lock = threading.Lock()
         self._seeded = False
 
@@ -750,9 +777,9 @@ class WorkbenchEventService:
         """Record a workbench-submitted alert and its entity clues locally."""
         if self.investigation_data is not None:
             writer = getattr(self.investigation_data, "record_submitted_alert", None)
-            if not callable(writer):
-                raise ValueError("当前实体数据源不支持保存手工告警")
-            writer(raw_alert)
+            # Read-only sources need no writeback. RunService retains the submitted payload.
+            if callable(writer):
+                writer(raw_alert)
             return
         from ..case_management.application.intake import millis, pick
         from ..contracts import EntityAlias, EntityIdentity
@@ -833,6 +860,8 @@ class WorkbenchEventService:
         return None
 
     def scene_alert(self, event_id: str, alert_id: str) -> dict:
+        if self._external:
+            return self._external.scene_alert(event_id, alert_id)
         sample = self._report_sample()
         if sample and event_id == sample["event_id"]:
             for item in sample["alerts"]:
@@ -840,7 +869,19 @@ class WorkbenchEventService:
                     return item["payload"]
         raise KeyError("此场景中没有该告警")
 
+    def event_for_run(self, run_id: str) -> str | None:
+        if self._external:
+            return self._external.event_for_run(run_id)
+        return "alert:" + run_id
+
+    def list_event_page(self, cursor=None, limit=50):
+        if self._external:
+            return self._external.list_page(cursor, limit)
+        return {"events": self.list_events()}
+
     def list_events(self) -> list[dict[str, Any]]:
+        if self._external:
+            return self.list_event_page()["events"]
         from .demo import CASE_STORIES
 
         events: list[dict[str, Any]] = []
@@ -968,6 +1009,8 @@ class WorkbenchEventService:
         return events
 
     def event_detail(self, event_id: str) -> dict[str, Any]:
+        if self._external:
+            return self._external.detail(event_id)
         if event_id == report_scenario.EVENT:
             sample = self._report_sample()
             if not sample:
@@ -1114,6 +1157,8 @@ class WorkbenchEventService:
         return None, None
 
     def data_sources(self, event_id: str | None = None) -> list[dict[str, Any]]:
+        if self._external:
+            return self._external.sources(event_id)
         from ..data_foundation.adapters import SQLiteActivityStore
 
         reference = self._reference_store()
@@ -1125,7 +1170,9 @@ class WorkbenchEventService:
             store.close()
 
     def event_data_sources(self, event_id: str) -> list[dict[str, Any]]:
-        """Event-scoped activity domain counts (isolated to the event's host)."""
+        """Event-scoped activity domain counts."""
+        if self._external:
+            return self._external.sources(event_id)
 
         from ..data_foundation.adapters import SQLiteActivityStore
 
@@ -1366,6 +1413,8 @@ class WorkbenchEventService:
         page_size: int = 30,
         job_id: str | None = None,
     ) -> dict[str, Any]:
+        if self._external:
+            return self._external.activities(event_id, activity_type, q, page, page_size)
         if event_id == report_scenario.EVENT and self.investigation_data is None:
             return report_scenario.activities(
                 self._alert_activity_path(), job_id=job_id, activity_type=activity_type,
@@ -1454,6 +1503,8 @@ class WorkbenchEventService:
         hops: int = 2,
         max_nodes: int = 30,
     ) -> dict[str, Any]:
+        if self._external:
+            raise KeyError("外部告警不提供演练图谱")
         from ..data_foundation.adapters import SQLiteActivityStore
 
         host_ref, file_path = self._resolve_event_host(event_id)
@@ -1500,6 +1551,8 @@ class WorkbenchEventService:
             store.close()
 
     def data_samples(self, activity_type: str, limit: int = 20) -> list[dict[str, Any]]:
+        if self._external:
+            return self._external.activities(None, activity_type, "", 1, limit)["records"]
         from ..data_foundation.adapters import SQLiteActivityStore
         from ..data_foundation.adapters.activity_store import _read_activity
         from ..data_foundation.adapters.unified_investigation_data import _activity
@@ -1601,8 +1654,10 @@ class WorkbenchEventService:
 
 
 def build_event_service(settings: AppSettings, *, project_root: Path = PROJECT_ROOT,
-                        investigation_data: InvestigationDataPort | None = None):
-    return WorkbenchEventService(settings, project_root=project_root, investigation_data=investigation_data)
+                        investigation_data: InvestigationDataPort | None = None,
+                        browser: AlertBrowser | None = None):
+    return WorkbenchEventService(settings, project_root=project_root,
+                                 investigation_data=investigation_data, browser=browser)
 
 
 def build_settings_overview(settings: AppSettings) -> dict[str, Any]:
@@ -1612,6 +1667,8 @@ def build_settings_overview(settings: AppSettings) -> dict[str, Any]:
         return urlparse(base_url).hostname or base_url
 
     items = [
+        ("调查数据源", settings.workbench.data_provider),
+        ("业务工具包", ", ".join(settings.workbench.tool_packs) or "未启用"),
         ("研判模型", settings.judgment_model.model_name or "—"),
         ("处置模型", settings.response_model.model_name or "—"),
         ("报告模型", settings.report_model.model_name or "—"),

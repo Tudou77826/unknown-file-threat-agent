@@ -234,6 +234,7 @@ class RunService:
         self._operation_leases: dict[str, object] = {}
         self._closing = False
         self._store_closed = False
+        self._drained = threading.Event()
 
     # ------------------------------------------------------------------ API
 
@@ -353,9 +354,7 @@ class RunService:
                 return
             del self._operation_leases[run_id]
             self._active_runs.discard(run_id)
-            if self._closing and not self._active_runs and not self._store_closed:
-                self.runtime_store.close()
-                self._store_closed = True
+            self._close_if_drained()
 
     def execute_run_operation(self, run_id: str, token: object, callback):
         # Never hold the event lock while waiting for the execution lock.
@@ -518,14 +517,23 @@ class RunService:
                 matched.append(event)
         return matched
 
-    def close(self) -> None:
+    def close(self, *, wait: bool = False) -> None:
         # A timed-out worker may still use the store. Defer closing until all
         # already-launched workers have exited rather than closing beneath it.
         with self._emit_lock:
             self._closing = True
-            if not self._active_runs and not self._store_closed:
+            self._close_if_drained()
+        if wait:
+            # The caller can safely release shared data connections after this point.
+            self._drained.wait()
+
+    def _close_if_drained(self) -> None:
+        if self._closing and not self._active_runs and not self._store_closed:
+            try:
                 self.runtime_store.close()
+            finally:
                 self._store_closed = True
+                self._drained.set()
 
     # -------------------------------------------------------------- internals
 
@@ -586,9 +594,7 @@ class RunService:
             with self._emit_lock:
                 self._active_runs.discard(request.run_id)
                 self._stop_events.pop(request.run_id, None)
-                if self._closing and not self._active_runs and not self._store_closed:
-                    self.runtime_store.close()
-                    self._store_closed = True
+                self._close_if_drained()
 
     def _execute_locked(self, request: RunExecutionRequest) -> None:
         run = self._required_run(request.run_id).model_copy(

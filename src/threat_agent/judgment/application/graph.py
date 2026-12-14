@@ -15,7 +15,7 @@ from ..domain.models import (
 from ...knowledge import NullKnowledgeSupplier, SecurityKnowledgeService
 from .boundary import BoundaryViolationError
 from .knowledge_baseline import run_knowledge_baseline
-from .policy import PolicyError, validate_action
+from .policy import DATA_TOOL_NAMES, PolicyError, validate_action
 
 
 Route = Literal["plan", "execute", "finish", "retry", "continue", "validate", "end"]
@@ -226,6 +226,7 @@ class JudgmentGraph:
         try:
             validate_action(
                 action, state,
+                tool_names=getattr(self.data_tool_gateway, "tool_names", DATA_TOOL_NAMES),
                 data_tool_mode=bool(getattr(self.planner, "uses_data_tools", False)),
             )
         except (PolicyError, KeyError) as error:

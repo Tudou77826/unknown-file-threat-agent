@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "secagent-example"
+version = "1.0.0"
+requires-python = ">=3.10"
+dependencies = ["unknown-file-threat-agent"]
+
+[project.entry-points."secagent.providers.v1"]
+training = "secagent_example:connect"
+
+[project.entry-points."secagent.tools.v1"]
+exports = "secagent_example.exports:tools"
+
+[tool.setuptools]
+packages = ["secagent_example"]

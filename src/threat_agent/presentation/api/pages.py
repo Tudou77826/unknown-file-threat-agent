@@ -1161,6 +1161,7 @@ loadRuns();
 def render_events() -> str:
     body = r"""
 <style>
+#more-events[hidden]{display:none}
 .ev-toolbar{padding:10px 14px;margin-bottom:14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 .ev-rowlist{display:flex;flex-direction:column;gap:10px}
 .ev-row{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);
@@ -1186,21 +1187,40 @@ def render_events() -> str:
   <span class="muted" id="fcount" style="margin-left:auto;font-size:12px"></span>
 </div>
 <div class="ev-rowlist" id="rows"><div class="card"><div class="skel"></div><div class="skel"></div></div></div>
+<button class="btn ghost" style="margin-top:12px" id="more-events" hidden onclick="load()">加载更多告警</button>
 <script>
 const DOMAIN_ZH={
   process:'进程',network:'网络',socket:'套接字',file:'文件',
   service:'服务',package:'软件包',asset:'资产',authentication:'认证',extension:'扩展'
 };
-let allItems=[];
+let allItems=[], nextCursor=null;
+const loadedCursors=new Set();
 async function load(){
-  const {ok,data,error}=await safeFetch('/api/events');
+  const more=document.getElementById('more-events');
+  more.disabled=true;
+  const {ok,data,error}=await safeFetch('/api/events'+(nextCursor?'?cursor='+encodeURIComponent(nextCursor):''));
+  more.disabled=false;
   if(!ok){showError('errbox',error,load);return}
   const eb=document.getElementById('errbox');if(eb)eb.innerHTML='';
-  allItems=data.events||[];
+  const byId=new Map(allItems.map(e=>[e.event_id,e]));
+  for(const item of data.events||[])byId.set(item.event_id,item);
+  allItems=[...byId.values()];
+  loadedCursors.add(nextCursor);
+  nextCursor=data.next_cursor||null;
+  more.hidden=!nextCursor||loadedCursors.has(nextCursor);
   const srcs=[...new Set(allItems.map(e=>e.source_label||e.source).filter(Boolean))];
-  document.getElementById('fsrc').innerHTML='<option value="">全部来源</option>'
+  const filter=document.getElementById('fsrc'),selected=filter.value;
+  filter.innerHTML='<option value="">全部来源</option>'
     +srcs.map(x=>'<option>'+esc(x)+'</option>').join('');
+  filter.value=selected;
   renderRows();
+}
+async function launchExternal(btn){
+  btn.disabled=true;
+  const {ok,data,error}=await safeFetch('/api/events/'+encodeURIComponent(btn.dataset.event)
+    +'/alerts/'+encodeURIComponent(btn.dataset.alert)+'/investigate',{method:'POST'});
+  if(ok)location.href='/workbench/runs/'+encodeURIComponent(data.run_id);
+  else{btn.disabled=false;toast('发起失败：'+esc(error),'bad')}
 }
 async function launchDataset(dsId,profileId,btn){
   btn.disabled=true;
@@ -1228,10 +1248,10 @@ function renderRows(){
     return true;
   });
   const fc=document.getElementById('fcount');
-  if(fc)fc.textContent='共 '+rows.length+' / '+allItems.length+' 个可调查样本';
+  if(fc)fc.textContent=(nextCursor?'已加载，匹配 ':'共 ')+rows.length+' / '+allItems.length+' 条样本';
   document.getElementById('rows').innerHTML=rows.map((e,idx)=>{
     const domains=(e.data_domains||[]);
-    const domHtml=domains.length
+    const domHtml=e.kind==='external_alert'?esc(e.detected_at||'时间未知'):domains.length
       ?domains.map(d=>'<span class="tag" title="'+(DOMAIN_ZH[d.type]||d.type)+'：'+d.count+' 条">'
           +esc(DOMAIN_ZH[d.type]||d.type)+' '+d.count+'</span>').join('')
       :'<span class="muted" style="font-size:12px">共享实体数据层</span>';
@@ -1255,7 +1275,12 @@ function renderRows(){
         +(e.run_count>1?'<span class="muted">共 '+e.run_count+' 次</span>':''))
       :'<span class="muted">尚未运行</span>';
     let actionHtml='';
-    if(e.dataset_id){
+    if(e.kind==='external_alert'){
+      actionHtml=(e.blocked_reason?'<span class="muted">'+esc(e.blocked_reason)+'</span>'
+        :'<button class="btn small" data-event="'+esc(e.event_id)+'" data-alert="'+esc(e.alert_id)
+          +'" onclick="launchExternal(this)">发起调查</button>')
+        +'<a class="btn ghost small" href="/workbench/events/'+encodeURIComponent(e.event_id)+'">详情</a>';
+    } else if(e.dataset_id){
       actionHtml='<button class="btn small" onclick="launchDataset(\''+esc(e.dataset_id)+'\',\''+esc(e.default_profile_id||'')+'\',this)">发起调查</button>'
         +'<a class="btn ghost small" href="/workbench/events/'+encodeURIComponent(e.event_id)+'">详情</a>';
     } else if(e.latest_run_id){
@@ -1275,7 +1300,7 @@ function renderRows(){
       +'</div></div>'
       +'<div class="ev-acts">'+actionHtml+'</div></div>'
       +'<div class="ev-bottom">'
-      +'<div class="ev-domains"><span class="muted" style="font-size:11.5px">可用数据：</span>'+domHtml+'</div>'
+      +'<div class="ev-domains"><span class="muted" style="font-size:11.5px">'+(e.kind==='external_alert'?'检测时间':'可用数据')+'</span>'+domHtml+'</div>'
       +'<div class="ev-status">'+verdictHtml+latestHtml+'</div>'
       +'</div></div>';
   }).join('')||('<div class="card">'+emptyState('没有匹配的样本','更换筛选条件或清空搜索框。')+'</div>');
@@ -1283,6 +1308,12 @@ function renderRows(){
 load();
 </script>"""
     return shell("场景数据集", "events", body.strip(), sub="查看活动数据，选择告警发起调查")
+
+
+def render_external_event(detail: dict, sources: list[dict]) -> str:
+    from .provider_scene import render
+
+    return shell("外部告警", "events", render(detail, sources), sub="查看来源记录与相关活动，发起调查")
 
 
 def render_report_scene(detail: dict) -> str:

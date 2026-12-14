@@ -12,12 +12,14 @@ import html
 import io
 import json
 import time
+from urllib.parse import quote
 from pathlib import Path
 from typing import Any, Protocol
 
-from fastapi import FastAPI, Header, HTTPException
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response, StreamingResponse
+from fastapi import FastAPI, Header, HTTPException, Query
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 
+from ...shared.errors import SourceUnavailable
 from ...contracts import (
     ApprovalDecision,
     InvestigationCreateRequest,
@@ -142,6 +144,10 @@ def create_app(
     eval_service: EvalServicePort | None = None,
 ) -> FastAPI:
     app = FastAPI(title="Unknown File Threat Agent", version="2.0")
+
+    @app.exception_handler(SourceUnavailable)
+    async def source_unavailable(_request, _error):
+        return JSONResponse(status_code=503, content={"detail": "外部数据源读取失败，请检查适配包与连接状态"})
 
     def load(case_id: str, tenant_id: str):
         item = store.get(tenant_id, case_id)
@@ -588,9 +594,12 @@ def create_app(
     # ------------------------------------------------------------- events / data
 
     @app.get("/api/events")
-    def list_events() -> dict[str, Any]:
+    def list_events(cursor: str | None = None, limit: int = Query(50, ge=1, le=200)) -> dict[str, Any]:
         if event_service is None:
             raise HTTPException(status_code=503, detail="Event service is not configured")
+        page = getattr(event_service, "list_event_page", None)
+        if callable(page):
+            return page(cursor, limit)
         return {"events": event_service.list_events()}
 
     @app.get("/api/events/{event_id}")
@@ -766,6 +775,8 @@ def create_app(
             detail = event_service.event_detail(event_id)
         except KeyError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
+        if detail.get("kind") == "external_alert":
+            return pages.render_external_event(detail, event_service.data_sources(event_id))
         if detail.get("kind") == "report_exports":
             return pages.render_report_scene(detail)
         sources = event_service.data_sources(event_id)
@@ -1379,6 +1390,13 @@ def create_app(
             f"/workbench/events/ref%3A{html.escape(ds_id)}"
             if ds_id else f"/workbench/events/alert%3A{html.escape(run_id)}"
         )
+        find_event = getattr(event_service, "event_for_run", None)
+        if not ds_id and callable(find_event):
+            event_id = find_event(run_id)
+            if event_id and event_id.startswith("external:"):
+                ds_label, ds_href = "来源告警", "/workbench/events/" + quote(event_id, safe="")
+            elif not event_id:
+                ds_label, ds_href = "场景数据集", "/workbench/events"
         dur_sec = None
         if run.started_at and run.completed_at:
             dur_sec = max(0.0, (run.completed_at - run.started_at).total_seconds())

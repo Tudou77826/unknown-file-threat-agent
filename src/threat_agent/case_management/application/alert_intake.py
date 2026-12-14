@@ -9,6 +9,8 @@ touches the source database or IR directly.
 from __future__ import annotations
 
 import threading
+import hashlib
+import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -46,6 +48,7 @@ class AlertIntakeConfig:
     max_runs_per_poll: int = 5
     alert_limit: int = 50
     page_limit: int = 20
+    source_namespace: str | None = None
 
 
 class IntakePollReport(StrictModel):
@@ -61,7 +64,9 @@ class IntakePollReport(StrictModel):
     error: str | None = None
 
 
-def map_alert_to_payload(alert: UnknownFileAlert) -> tuple[dict[str, Any] | None, str | None]:
+def map_alert_to_payload(
+    alert: UnknownFileAlert, *, source_namespace: str | None = None,
+) -> tuple[dict[str, Any] | None, str | None]:
     """Map a source alert onto the intake payload; None payload carries the skip reason.
 
     ``initialize_state`` anchors a case on sha256 + path + host; alerts without
@@ -82,6 +87,11 @@ def map_alert_to_payload(alert: UnknownFileAlert) -> tuple[dict[str, Any] | None
             "parent_pid": alert.parent_pid,
         },
     }
+    if source_namespace:
+        # Identical files can trigger independent alerts on the same host.
+        key = [source_namespace, alert.tenant_id, alert.source_system, alert.source_record_id]
+        payload["alert_context"].update(source_partition=alert.tenant_id, provider=source_namespace)
+        payload["File_id"] = hashlib.sha256(json.dumps(key, separators=(",", ":")).encode()).hexdigest()
     if alert.detected_at is not None:
         millis = int(alert.detected_at.timestamp() * 1000)
         payload["discovery_time"] = millis
@@ -188,7 +198,7 @@ class AlertIntakeConnector:
         for alert in pending[: self.config.max_runs_per_poll]:
             key = source_key(alert)
             ref = f"{alert.source_system}/{alert.source_record_id}"
-            payload, skip_reason = map_alert_to_payload(alert)
+            payload, skip_reason = map_alert_to_payload(alert, source_namespace=self.config.source_namespace)
             if payload is None:
                 self.state.record_alert(tenant, key, state="skipped", reason=skip_reason)
                 self.state.append_event(tenant, "intake_alert_skipped", ref, skip_reason)
@@ -299,6 +309,6 @@ class AlertIntakePoller:
     def start(self) -> None:
         self._thread.start()
 
-    def stop(self) -> None:
+    def stop(self, *, wait: bool = False) -> None:
         self._stop.set()
-        self._thread.join(timeout=5)
+        self._thread.join(timeout=None if wait else 5)

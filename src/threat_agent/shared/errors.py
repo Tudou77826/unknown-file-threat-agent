@@ -7,3 +7,7 @@ class DataAccessError(ValueError):
 
 class AmbiguousEntityReference(DataAccessError):
     """More than one entity matches a reference; no identity was selected."""
+
+
+class SourceUnavailable(RuntimeError):
+    """An external workbench read could not be completed safely."""
