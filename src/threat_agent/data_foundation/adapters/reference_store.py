@@ -388,11 +388,3 @@ class SQLiteReferenceDataStore:
             )
         self.connection.commit()
         return metadata
-
-    def count_evidence(self, dataset_id: str, dataset_version: str, case_id: str) -> int:
-        row = self.connection.execute(
-            "SELECT COUNT(*) count FROM evidence WHERE dataset_id=? AND dataset_version=? AND case_id=?",
-            (dataset_id, dataset_version, case_id),
-        ).fetchone()
-        return int(row["count"])
-

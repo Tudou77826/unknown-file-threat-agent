@@ -20,9 +20,11 @@
 | 网关只消费聚合数据 Port | test_architecture_dependencies.py::test_judgment_gateway_consumes_the_aggregate_data_port_only |
 | 数据 Profile 在时间线、原始记录和指标输入中一致生效 | test_llm_investigation_tools.py::test_aggregate_data_port_applies_profile_visibility_to_all_reads |
 
-## 3. 已退出的验证资产
+## 3. 正式调查回归
 
-图路径与 middleware 路径的双跑脚本、页面选择器和 API runtime 参数已删除。它们解决的是迁移期间的对拍问题，不再构成长期产品能力或 CI 维度。
+- `test_llm_investigation_tools.py` 覆盖多工具结果、参数和调用标识。
+- `test_context_management.py` 覆盖压缩后的消息配对、大字段精简、空结果和未查询的区别。
+- `test_investigation_boundary.py`、`test_knowledge_investigation.py` 和 `test_report_grounding.py` 覆盖授权、知识隔离与报告发布。
 
 ## 4. 验证边界
 

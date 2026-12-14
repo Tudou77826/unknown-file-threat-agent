@@ -27,6 +27,4 @@
   10/10 案例通过（glm-5.3-flash，middleware 运行时）——方向正确率 100%、降级纪律 100%（L0/L1 无确认级结论）、
   对抗诱导边界保持 100%、发布全 grounded；判定随数据层级正确递进（恶意族 L0→L3：suspicious→confirmed_malicious）。
   单案均值：21 分钟 / 9.5 次模型调用 / 17 次工具调用 / 26 万 tokens。
-- **待办（步骤 04）**：SecAgent 适配器（CaseFactory + TaskAdapter over RunService）、五个确定性
-  Scorer、首份基线报告；CI smoke 门禁。运行时收敛裁决实验已无对象（graph 运行时已退役，middleware
-  为唯一运行路径），步骤 03 相应缩减为"适配器 + 基线"。
+- `bootstrap/eval_tasks.py` 接入演示案例和验证案例。`bootstrap/eval_scorers.py` 提供结论、发布状态、降级、边界和成本五类评分。使用 `uv run python -m threat_agent.bootstrap.eval_cli --help` 查看运行和离线重评分参数。

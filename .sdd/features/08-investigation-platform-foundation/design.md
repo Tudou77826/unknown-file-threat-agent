@@ -190,7 +190,7 @@ flowchart LR
 
 Tool Gateway 从 `InvestigationState` 注入 `tenant_id`、`case_id`、`run_id` 和授权 Scope。模型只提供调查条件。每次成功查询产生 `EvidenceReference` 并加入本次运行的可引用对象集合；原始记录工具只能访问该集合指向的 `raw_record_ref`。
 
-`request_scope_expansion` 和 `finish_investigation` 继续作为 LangGraph 结构化流程动作。前者只能发起现有 Scope 审批中断，后者结束取证阶段并进入报告生成，二者不与数据查询工具混用。
+数据工具只返回查询结果。正式调查由中间件管理预算和运行边界，模型停止调用工具后进入报告生成。
 
 按场景命名的查询和分析工具只用于离线确定性测试，不作为首版在线 LLM Tool Catalog。确定性计算器可以复用纯计算逻辑，但输出必须是可验证的数值或关系，不得包含最终威胁判断。
 

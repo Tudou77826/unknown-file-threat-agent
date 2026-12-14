@@ -31,7 +31,7 @@ pytest tests/            # 全量回归
 ## 落地结构（四步计划执行结果）
 
 1. **知识能力底座**：`contracts/knowledge.py` 业务契约（场景/意图/最小化上下文 → 标准化知识条目）；`knowledge/application/capability.py` 场景服务（查什么、按源合并、失败隔离、类别级限制）；`knowledge/ports/supplier_retrieval.py` 供应方形状内部 Port；`adapters/reference_retriever.py` 参考适配器 + `adapters/null_supplier.py`；`shared/execution.py` 授权执行上下文（一次绑定、全程继承）；`KnowledgeSettings` 配置（RK-08 首期形态）。
-2. **研判侧接入**：`judgment/application/graph.py` 基线检索固定节点（finish 路由必经）；`judgment/adapters/knowledge_tools.py` 三个拆分工具（查 ATT&CK / 解释告警日志字段 / 查研判经验）；结案咨询记录进 `InvestigationToolLedger.knowledge_consultations`；基线指引进 `report_context` 的 `knowledge_guidance` 段。
+2. **研判侧接入**：`bootstrap/middleware_runtime.py` 在报告生成前执行基线检索；`judgment/adapters/knowledge_tools.py` 三个拆分工具（查 ATT&CK / 解释告警日志字段 / 查研判经验）；结案咨询记录进 `InvestigationToolLedger.knowledge_consultations`；基线指引进 `report_context` 的 `knowledge_guidance` 段。
 3. **处置侧接入**：`response_advisory/application/graph.py` 固定节点改走能力层场景服务；合并并列呈现（不丢弃、按相关性排序、冲突并列标注、推荐至多附理由）；`ResponseAction.knowledge_refs` 承载可追溯引用；旧契约（KnowledgeQuery/KnowledgeResult/KnowledgeCitation）与旧 Port、旧 Null Adapter 已删除，Port 依赖清零。
 4. **贯通验收**：知识咨询事件接入既有 OperationalEvent/AuditEvent 通道（action=`knowledge_consulted`，resource_ref=`query_id`）；供应方明细留适配层 `call_log` 凭 query_id 关联；RK-04 换档演练（standard→alternate 仅配置切换，业务面零改动）。
 

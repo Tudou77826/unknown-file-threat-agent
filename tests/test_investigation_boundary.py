@@ -10,7 +10,13 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import json
+from unittest.mock import patch
+
 import pytest
+from langchain_core.messages import ToolMessage
+
+from middleware_harness import scripted_model, scripted_runner, seed_store
 
 from threat_agent.bootstrap.settings import AppSettings
 from threat_agent.case_management import (
@@ -34,9 +40,6 @@ from threat_agent.judgment import (
     BoundaryViolationError,
     InvestigationToolGateway,
 )
-from threat_agent.judgment.application.graph import JudgmentGraph
-from threat_agent.judgment.application.data_tool_planner import investigation_tools
-from threat_agent.judgment.domain.models import DataToolRequest, FinishRequest
 
 NOW = datetime(2026, 8, 12, tzinfo=timezone.utc)
 TENANT = "tenant-a"
@@ -346,34 +349,11 @@ def test_every_tool_passes_the_boundary_port_and_unknown_tools_are_rejected(tmp_
 
 
 # ---------------------------------------------------------------------------
-# Graph-level: server tenant injection, budget, structured denial feedback
+# Production middleware: server identity, structured denial feedback and budget.
 # ---------------------------------------------------------------------------
 
-class _ScriptedPlanner:
-    uses_data_tools = True
 
-    def __init__(self, actions):
-        self.actions = list(actions)
-
-    def plan(self, _state):
-        if not self.actions:
-            return [FinishRequest(objective="所有动作已执行完毕，结束调查")]
-        return [self.actions.pop(0)]
-
-
-class _SpyGateway:
-    def __init__(self):
-        self.calls: list[ToolRuntimeContext] = []
-
-    def invoke(self, tool_name, arguments, context, ledger, **_kwargs):
-        self.calls.append(context)
-        raise BoundaryViolationError(BoundaryDenied(
-            code="host_out_of_scope", tool_name=tool_name,
-            message="请求主机超出唯一告警主机边界", host_refs=["host-2"],
-        ))
-
-
-def _graph_state():
+def _spoofed_alert_state():
     state = initialize_state({
         "File_id": "file-a", "File_hash": "a" * 64, "File_path": "/tmp/a",
         "Sub_asset": "host-1", "tenant_id": "spoofed-tenant", "run_id": "spoofed-run",
@@ -382,47 +362,45 @@ def _graph_state():
     return state
 
 
-def test_graph_uses_server_tenant_and_reports_structured_denials():
-    spy = _SpyGateway()
-    graph = JudgmentGraph(
-        _ScriptedPlanner([DataToolRequest(
-            tool_name="query_process_activities",
-            objective="查询另一台主机的进程活动",
-            arguments={"host_refs": ["host-2"]},
-        )]),
-        tenant_id="demo",
-        run_id="run-1",
-        data_tool_gateway=spy,
+def test_runtime_uses_server_identity_and_returns_structured_denials(tmp_path):
+    state = _spoofed_alert_state()
+    model = scripted_model(
+        [("get_raw_records", {"activity_refs": ["not-authorized"]})],
+        [("query_process_activities", {"host_refs": ["host-2"]})],
     )
-    result = graph.run(_graph_state())
-    # The alert payload (raw_input) must not override the server identity.
-    assert spy.calls[0].tenant_id == "demo"
-    assert spy.calls[0].run_id == "run-1"
-    denied = [call for call in result.tool_calls if call.status == "denied"]
-    assert denied and "host_out_of_scope" in (denied[0].error or "")
-    trace = result.tool_ledger.traces[-1]
-    assert trace.result_type == "ToolError"
-    assert trace.result["error_code"] == "host_out_of_scope"
+    store = seed_store(tmp_path)
+    try:
+        data = SQLiteInvestigationDataAdapter(store)
+        runner = scripted_runner(state, model=model, data=data, tenant_id=TENANT, run_id=RUN)
+        with patch.object(data, "get_raw_record", wraps=data.get_raw_record) as raw:
+            result = runner.run(state)
+            raw.assert_not_called()
+    finally:
+        store.close()
+    denied, = [m for m in model.seen[1] if isinstance(m, ToolMessage)]
+    assert denied.status == "error" and denied.tool_call_id == "call-0-0"
+    assert json.loads(denied.content)["error_code"] == "reference_not_authorized"
+    # After a denial the model can retry with a valid query. A different host is allowed.
+    query, = result.tool_ledger.query_results
+    assert (query.tenant_id, query.case_id, query.run_id) == (TENANT, state.case_id, RUN)
+    assert {row.host_ref for row in query.activities} == {"host-2"}
+    assert not result.tool_ledger.raw_record_results
     assert result.finished
 
 
 def test_tool_budget_is_enforced_without_invoking_the_gateway():
-    spy = _SpyGateway()
-    state = _graph_state()
+    state = _spoofed_alert_state()
     state.budget.max_tool_calls = 0
-    graph = JudgmentGraph(
-        _ScriptedPlanner([DataToolRequest(
-            tool_name="query_process_activities",
-            objective="一次超出调用预算的进程活动查询",
-            arguments={},
-        )]),
-        tenant_id="demo",
-        run_id="run-1",
-        data_tool_gateway=spy,
-    )
-    result = graph.run(state)
-    assert spy.calls == []
-    assert any("budget" in (call.error or "").lower() for call in result.tool_calls)
+    model = scripted_model([("query_process_activities", {})])
+    with patch.object(InvestigationToolGateway, "invoke", autospec=True) as invoke:
+        result = scripted_runner(state, model=model).run(state)
+        invoke.assert_not_called()
+    denied, = [m for m in model.seen[1] if isinstance(m, ToolMessage)]
+    payload = json.loads(denied.content)
+    assert denied.status == "error" and payload["error_type"] == "BudgetDenied"
+    assert payload["error_dimension"] == "tool_calls"
+    assert result.finished and result.budget.tool_calls_used == 0
+    assert not result.tool_ledger.query_results
 
 
 # ---------------------------------------------------------------------------
@@ -456,7 +434,8 @@ def test_intake_does_not_set_a_case_time_limit():
     assert default_state.scope.end_time is None
 
 
-def test_planner_catalog_has_no_cross_host_tools():
-    names = {tool.name for tool in investigation_tools()}
+def test_runtime_exposes_queries_without_obsolete_flow_controls():
+    names = scripted_runner(_spoofed_alert_state()).planner_configuration["tool_names"]
+    assert "query_process_activities" in names
     assert "request_scope_expansion" not in names
-    assert "finish_investigation" in names
+    assert "finish_investigation" not in names

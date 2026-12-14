@@ -9,7 +9,7 @@ Middleware stacking order (first = outermost):
 
 1. ``BudgetMiddleware`` — multi-dimension budget; exhaustion raises the
    stop signal, caught here to run the degradation path (report from
-   whatever was already queried, mirroring the graph's forced finish).
+   whatever was already queried).
 2. ``HistoryHygieneMiddleware`` — normalizes provider streaming artifacts
    in history before any model call (one malformed block must not crash
    the next request).
@@ -50,10 +50,10 @@ from ..agent_middleware import (
 from ..case_management import SingleHostBoundaryPolicy
 from ..contracts import InvestigationToolLedger, ToolRuntimeContext
 from ..judgment.adapters.knowledge_tools import knowledge_scenario_tools
-from ..judgment.application.data_tool_planner import planner_system_prompt
-from ..judgment.application.graph import publish_investigation_report
+from ..judgment.application.investigation_prompt import planner_system_prompt
 from ..judgment.application.knowledge_baseline import run_knowledge_baseline
 from ..judgment.application.memory_store import MemoryStore
+from ..judgment.application.report_pipeline import publish_investigation_report
 from ..judgment.domain.models import InvestigationState
 from ..knowledge import NullKnowledgeSupplier, SecurityKnowledgeService
 from .memory_tools import (
@@ -645,7 +645,7 @@ class MiddlewareJudgmentRunner:
     # -- internals -----------------------------------------------------------
 
     def _initial_message(self, state: InvestigationState) -> str:
-        """Case briefing equivalent to the graph planner's case context."""
+        """Build the case briefing without model-supplied identity or budget fields."""
         from ..case_management.application.intake import parse_detail
 
         detail, _ = parse_detail(state.raw_input.get("Detail", state.raw_input.get("DETAIL")))

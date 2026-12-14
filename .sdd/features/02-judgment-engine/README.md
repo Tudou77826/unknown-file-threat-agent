@@ -14,6 +14,6 @@
 
 ## 当前状态
 
-当前已实现 LangGraph 研判子图、结构化 LLM Planner、Evidence/Analysis Tool、Policy、Coverage、确定性 Analyzer 和场景化 Verdict。18 个黄金 Case 已验证与迁移前研判语义等价；主要缺口是生产数据接入和场景插件化。
+正式调查使用 [create_agent 和中间件](../15-agent-middleware-foundation/README.md)调用数据工具，模型提出候选结论，系统验证引用并执行[证据门槛](../09-evidence-gated-judgment/README.md)。场景文档用于说明调查问题，数据源和工具扩展见[黄区接入指南](../../../docs/provider-v1.md)。
 
 运行时调查知识位于 [`investigation_skills/linux-unknown-file/SKILL.md`](../../../investigation_skills/linux-unknown-file/SKILL.md)，保持原路径。

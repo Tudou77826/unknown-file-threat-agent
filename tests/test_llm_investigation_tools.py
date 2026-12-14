@@ -4,7 +4,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.messages import SystemMessage, ToolMessage
+
+from middleware_harness import scripted_model, scripted_runner, seed_store
 
 from threat_agent.case_management import SingleHostBoundaryPolicy, initialize_state
 from threat_agent.contracts import (
@@ -29,9 +31,7 @@ from threat_agent.judgment import (
     ReportRepairCoordinator,
     StructuredReportComposer,
 )
-from threat_agent.judgment.application.data_tool_planner import DataToolSelection, StructuredDataToolPlanner
 from threat_agent.judgment.application.report_draft import ReportDraft
-from threat_agent.judgment.domain.models import DataToolRequest, FinishRequest, ToolCall
 
 
 NOW = datetime(2026, 8, 12, tzinfo=timezone.utc)
@@ -207,97 +207,63 @@ def test_raw_and_metric_tools_require_activity_returned_in_same_run(tmp_path: Pa
         store.close()
 
 
-class _BoundModel:
-    def __init__(self, schema, payload):
-        self.schema = schema
-        self.payload = payload
-
-    def invoke(self, _messages):
-        return self.payload[self.schema]
-
-
-class _FakeModel:
-    model_name = "fake-model"
-
-    def __init__(self, payload):
-        self.payload = payload
-
-    def with_structured_output(self, schema, **_kwargs):
-        return _BoundModel(schema, self.payload)
-
-    def bind_tools(self, tools, **_kwargs):
-        self.bound_tools = tools
-        return self
-
-    def invoke(self, _messages):
-        return self.payload[AIMessage]
-
-
-def test_data_tool_planner_can_only_select_domain_tools_or_actions():
+def _run_tools(tmp_path, *rounds):
     state = _state()
-    model = _FakeModel({AIMessage: AIMessage(content="", tool_calls=[{
-        "name": "query_process_activities",
-        "args": {"entity_refs": ["process:host-1:10:1"]},
-        "id": "call-native-1",
-        "type": "tool_call",
-    }])})
-    planner = StructuredDataToolPlanner(model)
-    actions = planner.plan(state)
-    assert isinstance(actions, list) and len(actions) == 1
-    action = actions[0]
-    assert isinstance(action, DataToolRequest)
-    assert action.tool_name == "query_process_activities"
-    assert action.arguments["entity_refs"] == ["process:host-1:10:1"]
-    assert action.tool_call_id == "call-native-1"
-    schemas = {tool.name: tool.args_schema.model_json_schema() for tool in model.bound_tools}
-    # Process tool exposes process fields only; no activity_type, no foreign fields.
-    assert "entity_refs" in schemas["query_process_activities"]["properties"]
-    assert "process_refs" in schemas["query_process_activities"]["properties"]
-    assert "activity_type" not in schemas["query_process_activities"]["properties"]
-    assert "endpoint_refs" not in schemas["query_process_activities"]["properties"]
+    store = seed_store(tmp_path)
+    model = scripted_model(*rounds)
+    try:
+        runner = scripted_runner(state, model=model, data=SQLiteInvestigationDataAdapter(store))
+        return model, runner.run(state)
+    finally:
+        store.close()
 
 
-def test_data_tool_planner_returns_all_planned_tool_calls_in_order():
-    state = _state()
-    model = _FakeModel({AIMessage: AIMessage(content="", tool_calls=[
-        {"name": "query_process_activities", "args": {"host_refs": ["host-1"]}, "id": "call-1", "type": "tool_call"},
-        {"name": "query_file_activities", "args": {"file_refs": ["file-a"]}, "id": "call-2", "type": "tool_call"},
-    ])})
-    planner = StructuredDataToolPlanner(model)
-    actions = planner.plan(state)
-    assert [a.tool_name for a in actions] == ["query_process_activities", "query_file_activities"]
-    assert all(isinstance(a, DataToolRequest) for a in actions)
-    assert [a.tool_call_id for a in actions] == ["call-1", "call-2"]
+def test_model_sees_only_domain_specific_parameters_and_trace_keeps_call_id(tmp_path):
+    refs = ["process:host-1:10:1776914444000"]
+    model, result = _run_tools(tmp_path, [("query_process_activities", {"entity_refs": refs})])
+    trace, = result.tool_ledger.traces
+    assert trace.tool_name == "query_process_activities"
+    assert trace.arguments["entity_refs"] == refs
+    assert trace.tool_call_id == "call-0-0"
+    process = next(tool for tool in model.bound_tools if tool.name == "query_process_activities")
+    fields = process.args_schema.model_json_schema()["properties"]
+    assert {"entity_refs", "process_refs"} <= fields.keys()
+    assert not {"activity_type", "endpoint_refs", "tenant_id", "case_id", "run_id"} & fields.keys()
 
 
-def test_data_tool_planner_orders_finish_last_and_finishes_without_tool_calls():
-    state = _state()
-    model = _FakeModel({AIMessage: AIMessage(content="", tool_calls=[
-        {"name": "finish_investigation", "args": {"objective": "现有证据已经充分，可以结束调查"}, "id": "call-f", "type": "tool_call"},
-        {"name": "query_process_activities", "args": {"host_refs": ["host-1"]}, "id": "call-q", "type": "tool_call"},
-    ])})
-    planner = StructuredDataToolPlanner(model)
-    actions = planner.plan(state)
-    assert isinstance(actions[-1], FinishRequest)
-    assert isinstance(actions[0], DataToolRequest)
+def test_parallel_calls_return_all_results_in_request_order(tmp_path):
+    calls = [
+        ("query_process_activities", {"host_refs": ["host-1"]}),
+        ("query_file_activities", {"file_refs": ["file-a"]}),
+    ]
+    model, result = _run_tools(tmp_path, calls)
+    # Worker completion order may vary. The next model turn must receive one reply per call.
+    replies = [m for m in model.seen[1] if isinstance(m, ToolMessage)]
+    expected = [(name, f"call-0-{i}") for i, (name, _) in enumerate(calls)]
+    assert [(m.name, m.tool_call_id) for m in replies] == expected
+    assert sorted((t.tool_name, t.tool_call_id) for t in result.tool_ledger.traces) == sorted(expected)
+    assert len({query.query_id for query in result.tool_ledger.query_results}) == 2
+    assert result.budget.tool_calls_used == 2
 
-    model2 = _FakeModel({AIMessage: AIMessage(content="", tool_calls=[])})
-    actions2 = StructuredDataToolPlanner(model2).plan(state)
-    assert len(actions2) == 1 and isinstance(actions2[0], FinishRequest)
+
+@pytest.mark.parametrize("rounds", [(), ([("query_process_activities", {})],)])
+def test_no_tool_calls_finish_after_all_pending_results(tmp_path, rounds):
+    model, result = _run_tools(tmp_path, *rounds)
+    assert result.finished and result.investigation_report is not None
+    assert len(model.seen) == len(rounds) + 1
+    assert len(result.tool_ledger.query_results) == len(rounds)
+    assert all(tool.name != "finish_investigation" for tool in model.bound_tools)
 
 
-def test_data_tool_planner_appends_round_reminder_after_threshold():
-    state = _state()
-    state.budget.iterations_used = 16
-    state.budget.max_iterations = 35
-    model = _FakeModel({AIMessage: AIMessage(content="", tool_calls=[])})
-    planner = StructuredDataToolPlanner(model)
-    messages = planner._messages(state)
-    # The reminder rides the trailing dynamic message, which must NOT be a
-    # system message: qwen/DashScope allows only one leading system message.
-    reminder = [m for m in messages if isinstance(m, HumanMessage) and "system_remind" in m.content]
-    assert len(reminder) == 1
-    assert "16/35" in reminder[0].content
+def test_each_model_turn_receives_updated_budget_in_one_system_message(tmp_path):
+    model, result = _run_tools(tmp_path, [("query_process_activities", {})])
+    assert len(model.seen) == 2
+    for turn, messages in enumerate(model.seen, start=1):
+        system, = [m for m in messages if isinstance(m, SystemMessage)]
+        assert system is messages[0]
+        assert system.content.count("调查预算：") == 1
+        assert f"{turn}/{result.budget.max_iterations}" in system.content
+        assert f"工具调用 {turn - 1}/{result.budget.max_tool_calls}" in system.content
 
 
 def test_grounding_validator_locates_unknown_refs_scope_and_candidate_relations(tmp_path: Path):

@@ -37,25 +37,3 @@ def estimate_tokens(text: Any) -> int:
     for char in text:
         total += _CJK_WEIGHT if _is_cjk(char) else _OTHER_WEIGHT
     return max(1, int(total))
-
-
-def estimate_messages_tokens(messages: list[Any]) -> int:
-    """Estimate token count for a list of LangChain messages.
-
-    Only ``content`` is measured; tool_calls and metadata are excluded since
-    this estimate is used for relative budgeting, not exact accounting.
-    """
-    total = 0
-    for message in messages:
-        content = getattr(message, "content", None)
-        if isinstance(content, str):
-            total += estimate_tokens(content)
-        elif isinstance(content, list):
-            for part in content:
-                if isinstance(part, str):
-                    total += estimate_tokens(part)
-                elif isinstance(part, dict):
-                    total += estimate_tokens(str(part))
-        elif content is not None:
-            total += estimate_tokens(str(content))
-    return max(1, total)

@@ -1,11 +1,10 @@
 from __future__ import annotations
 
-from typing import Annotated, Any, Literal, TypeAlias
+from typing import Any, Literal
 
 from pydantic import Field
 
 from ...contracts.evidence import Entity, Scope
-from ...contracts.investigation_tools import InvestigationToolName
 from ...contracts import InvestigationReport, InvestigationToolLedger, KnowledgeItem
 from ...contracts.investigation import CandidateVerdict
 from ...shared import StrictModel
@@ -37,26 +36,6 @@ class ToolCall(StrictModel):
     objective: str
     parameters: dict[str, Any] = Field(default_factory=dict)
     error: str | None = None
-
-
-class FinishRequest(StrictModel):
-    action_type: Literal["finish_request"] = "finish_request"
-    objective: str = Field(min_length=10)
-
-
-class DataToolRequest(StrictModel):
-    action_type: Literal["data_tool_request"] = "data_tool_request"
-    tool_name: InvestigationToolName
-    objective: str = Field(min_length=10)
-    arguments: dict[str, Any] = Field(default_factory=dict)
-    tool_call_id: str | None = None
-    model_message: dict[str, Any] = Field(default_factory=dict)
-
-
-InvestigationAction: TypeAlias = Annotated[
-    DataToolRequest | FinishRequest,
-    Field(discriminator="action_type"),
-]
 
 
 class InvestigationState(StrictModel):

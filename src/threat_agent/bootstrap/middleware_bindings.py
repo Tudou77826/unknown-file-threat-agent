@@ -13,7 +13,7 @@ Division of labor:
   ``validate`` mirrors the run identity check at the serialized ToolMessage
   level; it does not impose an alert-host or time boundary.
 - ``investigation_gateway_tools`` builds executing langchain tools with the
-  same model-facing catalog the planner registers, each delegating to
+  registered model-facing schemas, each delegating to
   ``InvestigationToolGateway.invoke`` with server-side identity.
 """
 
@@ -27,7 +27,6 @@ from langchain_core.messages import ToolMessage
 from langchain_core.tools import StructuredTool
 
 from ..agent_middleware import (
-    BudgetExhausted,
     BudgetMiddleware,
     BoundaryMiddleware,
     BoundaryRejection,
@@ -119,7 +118,7 @@ def investigation_gateway_tools(
     context: ToolRuntimeContext,
     ledger: InvestigationToolLedger,
 ) -> list[StructuredTool]:
-    """Executing tools over the gateway, sharing the planner's tool catalog."""
+    """Bind the registered data tools to this run and its typed ledger."""
 
     registry = getattr(gateway, "registry", BUILTINS)
 
@@ -175,7 +174,6 @@ def investigation_gateway_tools(
     return [
         build(name, schema, description)
         for name, schema, description in registry.definitions
-        if name != "finish_investigation"
     ]
 
 
@@ -214,20 +212,6 @@ def budget_middleware_for(
         remind_model=True,
         on_event=on_event,
     )
-
-
-def run_with_budget_degradation(agent, payload, *, on_exhausted, config=None):
-    """Invoke an agent, routing the budget stop signal to a degradation path.
-
-    Returns ``(result, None)`` on normal completion, or ``(None, degraded)``
-    where ``degraded`` is whatever ``on_exhausted(exhausted)`` produced. The
-    business degradation path reads its own ledger/state objects, which the
-    bindings hold by reference.
-    """
-    try:
-        return agent.invoke(payload, config=config), None
-    except BudgetExhausted as exhausted:
-        return None, on_exhausted(exhausted)
 
 
 class BriefToolResultReducer:

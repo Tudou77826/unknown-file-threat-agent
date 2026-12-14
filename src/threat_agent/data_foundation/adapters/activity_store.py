@@ -484,13 +484,6 @@ class SQLiteActivityStore:
         ).fetchall()
         return [EntityIdentity.model_validate_json(row["payload_json"]) for row in rows]
 
-    def list_relations(self, tenant_id: str) -> list[ObservedRelation]:
-        rows = self.connection.execute(
-            "SELECT payload_json FROM observed_relations WHERE tenant_id=? ORDER BY relation_id",
-            (tenant_id,),
-        ).fetchall()
-        return [ObservedRelation.model_validate_json(row["payload_json"]) for row in rows]
-
     def get_entity(self, tenant_id: str, entity_id: str) -> EntityIdentity | None:
         row = self.connection.execute(
             "SELECT payload_json FROM entity_identities WHERE tenant_id=? AND entity_id=?",

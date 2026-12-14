@@ -124,8 +124,8 @@ results = Runner(task, output_dir=Path("outputs/eval"), config=RunnerConfig(work
 report = summarize([r.record for r in results], cases_by_id, scores)
 ~~~
 
-幂等续跑（仅跳过成功 run）、`fresh` 重采样、RPM/TPM 双维限流、单案失败隔离；
-打分纯离线可 regrade。业务侧 CaseFactory / Scorer 集尚未接入（Feature 16 步骤 03/04）。
+内核支持断点续跑、`fresh` 重采样、RPM/TPM 双维限流和单案失败隔离。
+业务案例由 `bootstrap/eval_tasks.py` 组装，五个评分器在 `bootstrap/eval_scorers.py`。运行 `uv run python -m threat_agent.bootstrap.eval_cli --help` 查看演示套件、验证套件和离线重评分选项。
 
 ## 代码结构
 
@@ -150,8 +150,8 @@ src/threat_agent/
 - 单机单租户：无认证、RBAC 与真实租户解析，不要暴露给不受控调用方；
 - 内置演示数据为版本化合成数据；工作台调查不按 L0–L3 档位限制数据；
 - `telemetry_field_manual` 等知识源仍为参考占位，真实告警字典未接入；
-- 评测框架的业务适配器（出题、打分器、基线报告）未完成，内核行为有测试覆盖；
-- 告警来源运行的 Checkpoint 回溯暂不可用（正式调查路径不受影响）。
+- [历史评测基线](.sdd/features/16-agent-eval-framework/baseline-2026-09-30.md)只覆盖当时的样本和配置，生产数据需要单独验证。
+- 告警调查支持列出检查点和恢复运行，尚未提供检查点状态摘要。
 
 ## 文档
 

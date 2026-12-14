@@ -17,7 +17,7 @@
 | `_sanitize_report()` 过滤未知引用，但保留 Verdict 和陈述文本 | 无证据结论可以通过第二次校验 |
 | `EvidenceGate` 根据整个 Tool Ledger 计算能力覆盖 | Verdict 没有引用证据，也可能借用运行中无关活动通过门槛 |
 | 修复后不重新执行 `EvidenceGate` | 修复造成的证据缺失不会触发降级 |
-| 最终仍有校验错误时，JudgmentGraph 仍保存报告、Verdict 并结束 | 无效候选报告被表现为正式调查结果 |
+| 最终仍有校验错误时，旧流程仍保存报告、Verdict 并结束 | 无效候选报告被表现为正式调查结果 |
 
 这会破坏报告最重要的可信关系：读者看到的结论无法追溯到真正支撑该结论的本次调查证据。
 
@@ -90,7 +90,7 @@ flowchart TD
 - 校验器返回类型化问题，不再使用自然语言错误字符串驱动流程；
 - EvidenceGate 通过统一的引用解析器读取证据，避免自行遍历整个 Ledger；
 - 报告版本只在正式发布时产生，模型重试次数进入运行事件而不是伪装成报告版本；
-- JudgmentGraph 只编排阶段，不实现引用过滤、证据解析或兜底内容拼装。
+- 报告发布函数只编排阶段，不实现引用过滤、证据解析或兜底内容拼装。
 
 ## 5. 校验与重新研判契约
 
@@ -175,7 +175,7 @@ verdict.supporting_refs
 
 ## 8. 工作流与可观测性
 
-JudgmentGraph 的报告阶段改为：
+`report_pipeline.py` 中的报告发布流程如下。
 
 1. 生成 Draft；
 2. 校验 Grounding；
@@ -207,7 +207,7 @@ JudgmentGraph 的报告阶段改为：
 - `StructuredReportComposer`、Validator、EvidenceGate、Coordinator 和 Publisher 的单元测试分别验证各自职责；
 - `ReportGroundingValidator` 和 `VerdictEvidenceGate` 不依赖模型、Bootstrap 或持久化实现；
 - 正式 `InvestigationReport` 只能由 `ReportPublisher` 构造，修复流程只处理 `ReportDraft`；
-- JudgmentGraph 中不存在引用过滤、证据能力遍历或兜底报告字段拼装；
+- 报告编排函数中不存在引用过滤、证据能力遍历或兜底报告字段拼装；
 - 代码搜索确认不存在“过滤未知引用后继续发布”的替代路径；
 - 模型修复失败、超时和格式错误统一经过同一个预算与 fallback 路径，不新增并行遗留分支；
 - 报告状态由稳定契约表达，Presentation 和 Response Advisory 不通过解析 limitation 文本推断 fallback。

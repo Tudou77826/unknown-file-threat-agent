@@ -2,13 +2,13 @@
 
 ## 1. 背景与现状
 
-三项横切能力已在自建 LangGraph 图中实现并经 112 项测试覆盖，但实现形态绑定在研判图节点和领域状态模型上，其他 Agent 无法复用：
+通用中间件负责调用拦截和上下文处理。应用装配层注入调查领域策略。
 
 | 能力 | 现有实现 | 位置 |
 |---|---|---|
 | 边界防护 | `InvestigationBoundaryPort`：调用前授权 + 结果入账前校验 + 结构化拒绝 | `judgment/application/boundary.py` 定义，`case_management/application/boundary_policy.py` 实现 |
-| 预算熔断 | `Budget` 三维计数（迭代 / 工具调用 / 报告重判）+ 图节点内检查，超额降级不崩溃 | `judgment/domain/models.py`、`judgment/application/graph.py` |
-| 上下文压缩 | 水位触发 compaction + `brief_result` 确定性字段投影 | `judgment/application/data_tool_planner.py`、`tool_observation.py` |
+| 预算控制 | 按迭代和工具调用计数，超额后用已有证据生成报告 | `bootstrap/middleware_bindings.py`、`bootstrap/middleware_runtime.py` |
+| 上下文压缩 | 摘要压缩与 `brief_result` 字段投影 | `bootstrap/middleware_runtime.py`、`judgment/application/tool_observation.py` |
 
 外部事实（2026-08 核查）：
 

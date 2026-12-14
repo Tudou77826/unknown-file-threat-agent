@@ -11,12 +11,6 @@ from __future__ import annotations
 import json
 from typing import Any
 
-_SYSTEM_PROMPT = (
-    "你是安全调查的观察记录助手。基于一轮调查中多次数据查询返回的结果，用一句简洁的中文"
-    "描述这一轮调查实际查到了什么。只陈述事实（谁、对什么、做了什么），不推断恶意，"
-    "不评价，不给出结论。不要罗列 ID。"
-)
-
 # Fields worth surfacing per activity type when briefing the model.
 # ``activity_id`` is deliberately first: downstream tools (get_raw_records,
 # calculate_activity_metrics) require the planner to quote activity IDs
@@ -142,9 +136,8 @@ def _activity_brief(activity: dict[str, Any]) -> dict[str, Any]:
 def brief_result(result: Any) -> Any:
     """Downsize a tool result to its salient fields for context embedding.
 
-    This is the deterministic "summary degradation" used by the planner when
-    replaying tool history: it keeps only the fields that carry investigation
-    signal (executable, command line, endpoints, relations, …) and drops raw
+    The middleware and report review keep only fields that carry investigation
+    signal (executable, command line, endpoints, relations, …) and drop raw
     large blobs. Returns the original value unchanged when the shape is not a
     known query result.
     """

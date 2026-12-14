@@ -1,23 +1,8 @@
-# Platform Architecture Migration
+# 平台架构迁移
 
-本 Feature 定义如何把当前未知文件研判原型迁移到“数据底座、双 LLM 循环、RAG、输出展示”架构，并由 LangGraph 接管流程控制。
+迁移已完成。案件生命周期和审批由 `CaseGraph` 管理，正式调查由 `MiddlewareJudgmentRunner` 执行，处置建议由独立子图生成。数据源和业务工具在启动时装配。
 
-## 状态
-
-迁移已完成。RAG 按批准范围仅保留接口与 Null Adapter，具体实现后置。
-
-## 文档
-
-- [requirements.md](requirements.md)：目标、范围与验收条件。
-- [design.md](design.md)：目标架构、LangGraph 工作流和渐进迁移方案。
-- [implementation-plan.md](implementation-plan.md)：实施步骤、验证门槛与回滚点。
-
-## 与其他 Feature 的关系
-
-本 Feature 负责跨模块迁移与集成，不重新定义各能力内部规则。各领域设计仍由以下 Feature 维护：
-
-- [Data Foundation](../01-data-foundation/README.md)
-- [Judgment Engine](../02-judgment-engine/README.md)
-- [Response Advisory](../03-response-advisory/README.md)
-- [RAG Knowledge](../04-rag-knowledge/README.md)
-- [Case Governance](../05-case-governance/README.md)
+- [总体架构](../../softwareArchitecture.md)说明各模块职责。
+- [正式运行时](../15-agent-middleware-foundation/runtime-convergence-design.md)说明调查子图与数据端口。
+- [黄区接入指南](../../../docs/provider-v1.md)说明适配包的安装与验收。
+- [架构测试](../../../tests/test_architecture_dependencies.py)检查依赖方向与工作台入口。

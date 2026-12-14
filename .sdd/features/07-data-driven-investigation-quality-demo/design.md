@@ -38,7 +38,7 @@ flowchart LR
     P["Data Profile"] --> Q["Profile-aware Evidence Adapter"]
     S --> Q
     S --> C["Reference ResponseContext Adapter"]
-    Q --> J["JudgmentGraph"]
+    Q --> J["MiddlewareJudgmentRunner"]
     J --> D["Data Readiness Evaluator"]
     J --> R["ResponseGraph"]
     C --> R

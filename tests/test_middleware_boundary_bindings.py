@@ -69,7 +69,7 @@ def test_tool_distinguishes_source_failures_from_input_errors(exception, expecte
 
 
 def test_tool_examples_match_schemas_and_invalid_arguments_return_a_correction():
-    from threat_agent.judgment.application.data_tool_planner import TOOL_DEFINITIONS, TOOL_EXAMPLES
+    from threat_agent.judgment.application.tool_registry import TOOL_DEFINITIONS, TOOL_EXAMPLES
 
     for name, schema, _description in TOOL_DEFINITIONS:
         schema.model_validate(TOOL_EXAMPLES[name])

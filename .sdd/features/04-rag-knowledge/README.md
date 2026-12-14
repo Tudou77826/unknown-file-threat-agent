@@ -17,4 +17,4 @@ RAG Knowledge 为研判和处置建议提供受权限、版本和来源约束的
 2. 调查方法、产品文档和威胁知识。
 3. 经质量控制的历史案件和复盘。
 
-当前项目未实现 RAG。代码只预留查询契约、调用边界和 Null Adapter；安全知识能力与供应方无关适配层的目标需求见 [rag-adapter-requirements-design.md](rag-adapter-requirements-design.md)。知识来源、索引、检索、管理面与评测仍需作为独立实现需求审批。
+目前已实现知识服务、供应方适配、参考语料和 [ATT&CK 文件检索](../18-attack-knowledge-corpus/README.md)。组织内部数据和权限仍需在接入时验证。参见[适配层设计](rag-adapter-requirements-design.md)和[验收记录](rk-acceptance.md)。

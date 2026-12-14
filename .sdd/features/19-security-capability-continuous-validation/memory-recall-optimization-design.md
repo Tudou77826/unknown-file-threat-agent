@@ -99,7 +99,7 @@
 
 信息充分性论证：归档卡携带调查者全部阶段性结论与负结果；ID 级事实由 evidence_catalog 每-ID 摘要覆盖；报告引用合法性由账本校验保证。若实验显示信息不足，回退路径：rejudge pass 按校验问题涉及的 ID 注入对应原文块（利用现有机制，不动主链路）；必要时报告前允许一次探查式证据整理（独立上下文消化全账本产出证据简报）——回退选项，不进 v1 主链路。
 
-### 4.5 提示词增补 —— `data_tool_planner.py`
+### 4.5 提示词增补 —— `investigation_prompt.py`
 
 PLANNER_SYSTEM_PROMPT 增补记忆契约（引导，非强制）：
 
@@ -153,7 +153,7 @@ PLANNER_SYSTEM_PROMPT 增补记忆契约（引导，非强制）：
 - `src/threat_agent/bootstrap/middleware_runtime.py`：MemoryStore 创建、ArchiveMiddleware 入栈、recall 注册、事件
 - `src/threat_agent/bootstrap/middleware_bindings.py`：工具目录扩展
 - `src/threat_agent/judgment/application/reporting.py`：`report_context` v2
-- `src/threat_agent/judgment/application/data_tool_planner.py`：提示词增补
+- `src/threat_agent/judgment/application/investigation_prompt.py`：提示词增补
 - `src/threat_agent/bootstrap/settings.py`：新增配置项
 
 ## 附录 A：工具接口规格（迭代 A）

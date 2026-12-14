@@ -72,7 +72,7 @@
 - `get_raw_records` 只能读取本次运行已获得的 Activity 所引用的原始记录，并限制记录数量和返回大小。
 - `calculate_activity_metrics` 只执行进程树、连接模式、传输和文件变化等客观计算，不输出攻击类型或威胁结论。
 - 租户、案件、运行标识和授权 Scope 由运行上下文注入，LLM 不得自行提交或修改。
-- `request_scope_expansion` 和 `finish_investigation` 是流程动作，不计入数据工具；Scope 扩大仍按现有审批中断处理。
+- 调查结束与审批由编排层处理，工具注册表只暴露已授权的能力。
 
 ## 4. 正式调查报告
 

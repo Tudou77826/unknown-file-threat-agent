@@ -58,6 +58,7 @@ def test_full_demo_shows_data_readiness_by_profile(tmp_path):
     # Readiness is derived from profile visibility; no verdict is computed.
     assert all(item.case.judgment is None for item in malicious.profiles)
     assert malicious.fixed_conditions["rag_adapter"] == "null"
+    assert malicious.fixed_conditions["judgment_planner"] == "framework-middleware"
 
     assert set(comparisons) == {"c2-malicious-reference", "c2-benign-reference"}
     assert [

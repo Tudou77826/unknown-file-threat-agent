@@ -4,7 +4,7 @@
 
 现演示页（`presentation/api/demo_page.py` + `routes.py`）是架构阶段的 walkthrough 产物：三页结构中最大篇幅是数据接入诉求表；入口只认两个预置参考数据集；流程是"启动→轮询→重看"的单次播放制。审批中断不可操作、checkpointer 不可续跑回放、知识咨询（7 态访问状态、query_id 审计关联）无展示、报告证据引用不可回溯——只能演示，不能使用和调试。
 
-选型结论见 [`outputs/runtime-platform/platform-selection.md`](../../../outputs/runtime-platform/platform-selection.md)（2026-09 调研）：运行底座保留自研 FastAPI，不迁移 LangGraph Agent Server（Studio / Agent Inbox 均需 LangSmith 云侧账号，违反数据不出域与可离线约束）；观测用自托管 Langfuse；审批台与案件工作台自研，交互模型借鉴 Agent Inbox 四态；评测运行面适配 Feature 16 的 `agent_eval` 框架。对话型 / 编码型 Agent UI（DSH、OpenHands、Cline 等）不作为底座，但其"对话流净化"三栏语法与 checkpoint 恢复、diff 式审批语法被吸收为界面信息架构。
+工作台保留 FastAPI，复用案件服务、审批接口和检查点。运行观测可接自托管 Langfuse，评测由 Feature 16 的 `agent_eval` 框架负责。
 
 前提（已确认）：近期用户只有我们自己（调测 + 内部演练）；本机起服务即可；近期接入真实输入。
 

@@ -8,7 +8,6 @@ from threat_agent.data_foundation import (
     DataQueryFailed, SQLiteAlertStore, SituationalAwarenessDataAdapter, UnsupportedDataQuery,
 )
 from threat_agent.judgment import InvestigationToolGateway
-from threat_agent.judgment.application.data_tool_planner import StructuredDataToolPlanner, investigation_tools
 from threat_agent.bootstrap.middleware_bindings import investigation_gateway_tools
 from threat_agent.bootstrap import demo
 from threat_agent.bootstrap.settings import AppSettings
@@ -84,8 +83,9 @@ def test_related_alert_query_empty_unsupported_and_failure_are_distinct(tmp_path
 
 
 def test_related_alert_tool_is_registered():
-    assert "query_related_alerts" in {tool.name for tool in investigation_tools()}
-    assert "待验证" in StructuredDataToolPlanner._objective("query_related_alerts")
+    binding, context, ledger = gateway(SituationalAwarenessDataAdapter())
+    tools = {tool.name: tool for tool in investigation_gateway_tools(binding, context, ledger)}
+    assert "待验证" in tools["query_related_alerts"].description
 
 
 def test_model_facing_tool_returns_clues_and_explicit_unsupported(tmp_path):

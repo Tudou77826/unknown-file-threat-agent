@@ -32,7 +32,7 @@ from threat_agent.contracts.investigation_tools import (
     InvestigationToolLedger,
     ObservedRelation,
 )
-from threat_agent.judgment.application.graph import publish_investigation_report
+from threat_agent.judgment.application.report_pipeline import publish_investigation_report
 from threat_agent.judgment.application.report_assembly import (
     AssembledReportComposer,
     InvestigationJudgment,

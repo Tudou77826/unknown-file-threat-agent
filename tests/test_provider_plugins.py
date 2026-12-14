@@ -15,7 +15,6 @@ from threat_agent.bootstrap.settings import AppSettings
 from threat_agent.case_management import SingleHostBoundaryPolicy
 from threat_agent.contracts import InvestigationToolLedger, RunExecutionOutcome, Scope, ToolRuntimeContext
 from threat_agent.judgment.adapters.investigation_tools import InvestigationToolGateway
-from threat_agent.judgment.application.data_tool_planner import investigation_tools
 from threat_agent.judgment.application.tool_registry import BUILTINS, ToolRegistry
 from threat_agent.plugins.v1 import DataQueryFailed, StrictModel
 
@@ -111,9 +110,9 @@ def test_independent_plugin_through_workbench(settings, monkeypatch):
 def test_installed_tool_is_discoverable_validated_traced_and_isolated(settings):
     with plugins.installed_plugins(settings) as (provider, registry):
         assert TOOL not in BUILTINS.names
-        assert TOOL in {item.name for item in investigation_tools(registry)}
         gateway, context, ledger = _gateway(provider.data, registry)
         tools = {item.name: item for item in investigation_gateway_tools(gateway, context, ledger)}
+        assert TOOL in tools and TOOL in registry.names
         assert "tool_input_rejected" in tools[TOOL].invoke({"tenant_id": "other"})
         result = tools[TOOL].invoke({"host": "report-host"})
         assert result["evidence_status"] == "context_only" and result["values"]["count"] == 2

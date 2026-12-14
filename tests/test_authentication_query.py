@@ -100,7 +100,7 @@ def test_authentication_input_schema_accepts_filters():
 
 def test_gateway_catalog_includes_authentication():
     from threat_agent.judgment.adapters.investigation_tools import _DOMAIN_TOOLS
-    from threat_agent.judgment.application.data_tool_planner import TOOL_DEFINITIONS
+    from threat_agent.judgment.application.tool_registry import TOOL_DEFINITIONS
 
     assert "query_authentication_activities" in _DOMAIN_TOOLS
     assert any(name == "query_authentication_activities" for name, _, _ in TOOL_DEFINITIONS)

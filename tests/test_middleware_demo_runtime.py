@@ -26,7 +26,7 @@ from langchain_core.language_models.fake_chat_models import (
 from langchain_core.messages import AIMessage
 from langchain_core.messages.tool import ToolMessage
 
-from middleware_harness import RUN, TENANT, ScriptedModel, seed_store
+from middleware_harness import RUN, TENANT, RecordingModel, ScriptedModel, seed_store
 from threat_agent.bootstrap.middleware_runtime import MiddlewareJudgmentRunner
 from threat_agent.case_management import SingleHostBoundaryPolicy, initialize_state
 from threat_agent.contracts import (
@@ -176,19 +176,11 @@ def _script_model():
 
 def test_controlled_agent_can_follow_cross_source_candidates_to_raw_record(tmp_path: Path):
     from datetime import datetime, timezone
-    from pydantic import Field
     from threat_agent.contracts import UnknownFileAlert
     from threat_agent.data_foundation import SQLiteAlertStore, SituationalAwarenessDataAdapter
     from threat_agent.data_foundation.adapters.global_refs import qualify
     from threat_agent.data_foundation.adapters.unified_investigation_data import SQLiteUnifiedInvestigationDataAdapter
     from threat_agent.contracts import ReportStatement
-
-    class RecordingModel(ScriptedModel):
-        seen: list = Field(default_factory=list)
-
-        def _generate(self, messages, stop=None, run_manager=None, **kwargs):
-            self.seen.append(list(messages))
-            return super()._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
 
     class CitedComposer:
         model_name = "controlled-composer"

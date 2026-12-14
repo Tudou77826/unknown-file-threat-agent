@@ -27,11 +27,10 @@ from threat_agent.contracts import (
 )
 from threat_agent.contracts.investigation import CandidateVerdict, VerdictLevel
 from threat_agent.judgment.adapters.knowledge_tools import knowledge_scenario_tools
-from threat_agent.judgment.application.data_tool_planner import PLANNER_SYSTEM_PROMPT
-from threat_agent.judgment.application.graph import JudgmentGraph
+from threat_agent.judgment.application.investigation_prompt import PLANNER_SYSTEM_PROMPT
+from middleware_harness import scripted_runner
 from threat_agent.judgment.application.report_draft import ReportDraft
 from threat_agent.judgment.application.report_validation import ReportGroundingValidator
-from threat_agent.judgment.domain.models import FinishRequest
 from threat_agent.knowledge import (
     NullKnowledgeSupplier,
     ReferenceKnowledgeAdapter,
@@ -42,13 +41,6 @@ from threat_agent.response_advisory.domain.models import ResponseProposal
 from threat_agent.shared.execution import ExecutionContext, bind_execution_context
 
 SRC_ROOT = Path(__file__).resolve().parents[1] / "src" / "threat_agent"
-
-
-class FinishImmediatelyPlanner:
-    uses_data_tools = True
-
-    def plan(self, state):
-        return [FinishRequest(objective="证据已足够，直接结束调查形成结论")]
 
 
 def _state():
@@ -145,12 +137,8 @@ def test_rk_01_authorization_is_bound_by_the_framework_only():
 
 
 def test_rk_02_baseline_always_runs_and_three_entries_answer(execution):
-    graph = JudgmentGraph(
-        FinishImmediatelyPlanner(),
-        tenant_id="tenant-a",
-        knowledge_service=SecurityKnowledgeService(ReferenceKnowledgeAdapter()),
-    )
-    state = graph.run(_state())
+    state = _state()
+    state = scripted_runner(state, knowledge_service=SecurityKnowledgeService(ReferenceKnowledgeAdapter())).run(state)
     assert state.finished
     baseline = [
         r for r in state.tool_ledger.knowledge_consultations if r.entry == "baseline"
@@ -182,12 +170,8 @@ def test_rk_02_baseline_degrades_explicitly_without_blocking(execution):
     adapter = ReferenceKnowledgeAdapter()
     adapter.force_source_status("analyst_judgment_experience", "timeout")
     adapter.force_source_status("attack_technique", "timeout")
-    graph = JudgmentGraph(
-        FinishImmediatelyPlanner(),
-        tenant_id="tenant-a",
-        knowledge_service=SecurityKnowledgeService(adapter),
-    )
-    state = graph.run(_state())
+    state = _state()
+    state = scripted_runner(state, knowledge_service=SecurityKnowledgeService(adapter)).run(state)
     assert state.finished
     baseline = state.tool_ledger.knowledge_consultations[-1]
     assert baseline.entry == "baseline" and baseline.status == "timeout"
@@ -376,12 +360,8 @@ def test_rk_07_any_knowledge_failure_never_blocks_the_core_flow(execution):
     adapter = ReferenceKnowledgeAdapter()
     for source in ("analyst_judgment_experience", "attack_technique"):
         adapter.force_source_status(source, "error")
-    graph = JudgmentGraph(
-        FinishImmediatelyPlanner(),
-        tenant_id="tenant-a",
-        knowledge_service=SecurityKnowledgeService(adapter),
-    )
-    state = graph.run(_state())
+    state = _state()
+    state = scripted_runner(state, knowledge_service=SecurityKnowledgeService(adapter)).run(state)
     assert state.finished  # 基于安全遥测的核心流程照常完成
 
 

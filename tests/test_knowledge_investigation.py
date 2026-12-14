@@ -22,24 +22,15 @@ from threat_agent.contracts import (
 )
 from threat_agent.contracts.investigation import CandidateVerdict, VerdictLevel
 from threat_agent.judgment.adapters.knowledge_tools import knowledge_scenario_tools
-from threat_agent.judgment.application.graph import JudgmentGraph
+from middleware_harness import scripted_runner
 from threat_agent.judgment.application.knowledge_baseline import run_knowledge_baseline
 from threat_agent.judgment.application.report_draft import ReportDraft
 from threat_agent.judgment.application.report_validation import ReportGroundingValidator
-from threat_agent.judgment.domain.models import Claim, FinishRequest
+from threat_agent.judgment.domain.models import Claim
 from threat_agent.knowledge import ReferenceKnowledgeAdapter, SecurityKnowledgeService
 from threat_agent.shared.execution import ExecutionContext, bind_execution_context
 
 NOW = datetime(2026, 8, 12, tzinfo=timezone.utc)
-
-
-class FinishImmediatelyPlanner:
-    """Scripted planner: no data tools, finish after the first iteration."""
-
-    uses_data_tools = True
-
-    def plan(self, state):
-        return [FinishRequest(objective="证据已足够，直接结束调查形成结论")]
 
 
 def _state():
@@ -61,14 +52,9 @@ def execution():
         yield
 
 
-def _run_graph(service) -> "object":
-    graph = JudgmentGraph(
-        FinishImmediatelyPlanner(),
-        tenant_id="tenant-a",
-        run_id="run-a",
-        knowledge_service=service,
-    )
-    return graph.run(_state())
+def _run_investigation(service=None):
+    state = _state()
+    return scripted_runner(state, knowledge_service=service).run(state)
 
 
 def _baseline_records(state):
@@ -83,7 +69,7 @@ def _baseline_records(state):
 
 
 def test_baseline_executes_on_the_finish_route(execution):
-    state = _run_graph(_reference_service())
+    state = _run_investigation(_reference_service())
     assert state.finished
     records = _baseline_records(state)
     assert len(records) == 1
@@ -99,7 +85,7 @@ def test_baseline_failure_degrades_explicitly_and_never_blocks(execution):
     adapter = ReferenceKnowledgeAdapter()
     adapter.force_source_status("analyst_judgment_experience", "timeout")
     adapter.force_source_status("attack_technique", "permission_denied")
-    state = _run_graph(SecurityKnowledgeService(adapter))
+    state = _run_investigation(SecurityKnowledgeService(adapter))
     assert state.finished  # 流程照常完成
     record = _baseline_records(state)[0]
     assert record.status == "degraded"
@@ -109,8 +95,7 @@ def test_baseline_failure_degrades_explicitly_and_never_blocks(execution):
 
 def test_baseline_with_default_null_service_records_not_configured(execution):
     # 未传 knowledge_service：默认 Null 供应方，基线仍执行并显式记录
-    graph = JudgmentGraph(FinishImmediatelyPlanner(), tenant_id="tenant-a")
-    state = graph.run(_state())
+    state = _run_investigation()
     assert state.finished
     record = _baseline_records(state)[0]
     assert record.status == "not_configured"

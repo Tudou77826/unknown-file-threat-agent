@@ -25,10 +25,8 @@ EDR、SIEM、数据湖或本地 SQLite 的读取能力适配为同一组类型�
 - Run 的 source_identity 固定标注 framework-middleware，用于审计追溯实现
   版本，而不是向调用方提供路由选择。
 
-保留的 JudgmentGraph 源文件不属于支持的运行时接口，也不由 bootstrap、
-CaseGraph 或 API 组装。它暂时只保留为迁移期内部参考和既有低层测试资产；
-不得继续新增功能或重新暴露为第二条线上路径。物理删除应在其剩余低层测试完成
-迁移后独立执行。
+调查指令由 `judgment/application/investigation_prompt.py` 提供。报告校验、修复和发布由
+`judgment/application/report_pipeline.py` 编排。回归测试通过正式运行时注入脚本模型，直接检查模型消息、工具调用和发布结果。
 
 ### 2.2 调查数据访问 Port
 

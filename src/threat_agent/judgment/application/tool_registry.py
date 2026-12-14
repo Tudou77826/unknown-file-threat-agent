@@ -9,7 +9,6 @@ from pydantic import TypeAdapter
 
 from ...contracts.extension_tools import ToolSpec
 from ...contracts.investigation_tools import InvestigationToolName
-from .native_tool_calling import FinishInvestigationInput
 from ...contracts import (
     AssetActivitiesInput,
     AuthenticationActivitiesInput,
@@ -28,8 +27,7 @@ from ...contracts import (
 from ...shared import StrictModel
 from ...contracts.situational_awareness import SearchAlertsInput
 
-# Model-facing tool catalog: (name, args_schema, description). Shared by the
-# non-executing planner catalog and by executing gateway bindings.
+# Model-facing tools bound by the middleware runtime.
 TOOL_DEFINITIONS = [
     ("query_related_alerts", SearchAlertsInput,
      "查询安全告警线索。可按主机或时间过滤、分页；省略条件则不限制。"
@@ -69,8 +67,6 @@ TOOL_DEFINITIONS = [
      "读取本次运行中已返回活动对应的原始记录。"),
     ("calculate_activity_metrics", CalculateActivityMetricsInput,
      "对本次运行已返回的活动执行进程树、连接模式、传输汇总或文件变更等确定性计算。"),
-    ("finish_investigation", FinishInvestigationInput,
-     "现有证据足以形成结论、继续查询没有信息增益或预算将耗尽时，结束调查并生成报告。"),
 ]
 
 TOOL_EXAMPLES = {
@@ -88,11 +84,11 @@ TOOL_EXAMPLES = {
     "explore_entity": {"entity_ref": "<复制已查询到的实体引用>"},
     "get_raw_records": {"activity_refs": ["<复制活动查询结果的 activity_id>"]},
     "calculate_activity_metrics": {"operation": "connection_pattern", "activity_refs": ["<复制活动查询结果的 activity_id>"]},
-    "finish_investigation": {"objective": "现有证据已足够，结束调查并说明未确认事项"},
 }
 
 
 _RESERVED = {
+    "finish_investigation",  # Retired control name must not be reused as a data query.
     "lookup_attack_technique", "interpret_telemetry_field", "consult_judgment_experience",
     "load_skill", "recall", "archive_context", "open_archive", "get_raw",
 }
@@ -125,7 +121,7 @@ class ToolRegistry:
         self.extensions = MappingProxyType(specs)
         self.definitions = tuple(definitions)
         self.examples = MappingProxyType(examples)
-        self.names = tuple(name for name, _, _ in definitions if name != "finish_investigation")
+        self.names = tuple(name for name, _, _ in definitions)
 
     def describe(self, name: str, description: str) -> str:
         example = json.dumps(self.examples[name], ensure_ascii=False)

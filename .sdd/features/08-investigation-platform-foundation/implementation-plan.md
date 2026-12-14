@@ -102,7 +102,7 @@
 - 定义 `query_activities`、`explore_entity`、`get_raw_records` 和 `calculate_activity_metrics` 四个 LLM 数据工具及其结构化输入输出；
 - 使用 `StructuredTool`、`bind_tools`、`AIMessage.tool_calls` 和 `ToolMessage` 承载在线工具协议，LangGraph 保持流程控制；
 - 实现 Tool Gateway，由运行上下文注入租户、案件、运行和授权 Scope，并路由到活动查询、实体投影、原始记录和确定性计算端口；
-- 将 `request_scope_expansion` 和 `finish_investigation` 保持为 LangGraph 流程动作，不注册为数据工具；
+- 通过框架的工具调用协议结束查询，保留独立的报告发布流程。
 - 新调查 Planner 只选择四个数据工具或两个流程动作，不直接使用按攻击场景命名的旧工具；
 - 在研判子图末端增加报告上下文构建、LLM 报告生成、发布校验和修复节点；
 - 报告上下文只包含可引用的 Activity/EvidenceReference、Fact、Finding、候选解释、接口定义和查询执行边界；

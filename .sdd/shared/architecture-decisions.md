@@ -26,7 +26,7 @@
 
 ## AD-007：RAG 实现从平台迁移中拆出
 
-**状态：接受。** 当前迁移只交付 `KnowledgeRetrievalPort`、知识契约、可选调用点和 Null Adapter。文档管线、Embedding、索引、检索、ACL 与评测后续单独审批，不作为当前平台运行前提。
+知识能力独立于案件编排。当前已提供参考、ATT&CK 和空供应方，组织知识的接入与访问控制需要独立验证。
 
 ## AD-008：代码按业务能力纵向组织
 
@@ -34,4 +34,4 @@
 
 ## AD-009：父图原生挂载双子图
 
-**状态：接受并已实现。** `CaseGraph` 将编译后的 `JudgmentGraph` 和 `ResponseGraph` 直接注册为节点。父子图仅共享边界状态字段，子图内部状态不提升为案件公共状态；子图沿用父图 Checkpointer 的持久化语义。
+`CaseGraph` 直接挂载 `MiddlewareJudgmentRunner` 和处置子图提供的编译结果。父子图通过约定的状态字段交接，子图共享父图的检查点机制。

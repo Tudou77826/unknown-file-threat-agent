@@ -14,13 +14,6 @@ from collections import defaultdict
 from .core import Case, RunRecord, Score
 
 
-def _epoch_of(run_id: str) -> int:
-    try:
-        return int(run_id.rsplit("#", 1)[1])
-    except (IndexError, ValueError):
-        return 1
-
-
 def summarize(
     records: list[RunRecord],
     cases: dict[str, Case],

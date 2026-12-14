@@ -111,6 +111,8 @@ def test_agent_survives_a_malformed_tool_call_round():
 
 
 def test_cleaned_history_formats_for_anthropic_without_crash():
+    from inspect import signature
+
     pytest.importorskip("langchain_anthropic")
     from langchain_anthropic.chat_models import _format_messages
 
@@ -118,11 +120,13 @@ def test_cleaned_history_formats_for_anthropic_without_crash():
         {"type": "server_tool_use", "id": "t1", "name": "tool",
          "input": {}, "partial_json": None},
     ])
-    # Before the fix this exact shape raises the incident's TypeError.
-    with pytest.raises(TypeError):
-        _format_messages([HumanMessage("hi"), dirty])
+    # Some releases require a keyword-only model. An argument error must
+    # not pass as the regression involving a malformed JSON fragment.
+    kwargs = {"model": None} if "model" in signature(_format_messages).parameters else {}
+    with pytest.raises(TypeError, match="JSON object"):
+        _format_messages([HumanMessage("hi"), dirty], **kwargs)
     middleware = HistoryHygieneMiddleware()
     update = middleware.before_model({"messages": [HumanMessage("hi"), dirty]}, None)
     cleaned = update["messages"][1:]
-    system, formatted = _format_messages(cleaned)
+    _, formatted = _format_messages(cleaned, **kwargs)
     assert formatted is not None

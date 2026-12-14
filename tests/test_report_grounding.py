@@ -22,9 +22,8 @@ from threat_agent.judgment import (
     ReportRepairCoordinator,
     StructuredReportComposer,
 )
-from threat_agent.judgment.application.graph import JudgmentGraph
+from middleware_harness import scripted_runner
 from threat_agent.judgment.application.report_draft import ReportDraft
-from threat_agent.judgment.domain.models import FinishRequest
 from threat_agent.response_advisory.domain.models import ResponseProposal
 from threat_agent.response_advisory.domain.policy import (
     FALLBACK_ALLOWED_ACTIONS,
@@ -334,29 +333,17 @@ def test_publisher_is_the_only_report_constructor_and_mints_versions_once():
 
 
 # ---------------------------------------------------------------------------
-# Graph-level publication flow
+# Publication through the production middleware runner
 # ---------------------------------------------------------------------------
 
-class _FinishPlanner:
-    uses_data_tools = True
 
-    def plan(self, _state):
-        return [FinishRequest(objective="证据已经足够，结束调查并生成报告")]
+def _publish(state, composer):
+    return scripted_runner(state, tenant_id="demo", run_id="run-1", report_composer=composer).run(state)
 
 
-def _graph(composer, **kwargs):
-    return JudgmentGraph(
-        _FinishPlanner(),
-        tenant_id="demo",
-        run_id="run-1",
-        report_composer=composer,
-        **kwargs,
-    )
-
-
-def test_graph_publishes_grounded_report_on_first_pass():
+def test_runtime_publishes_grounded_report_on_first_pass():
     composer = _ScriptedComposer([_draft()])
-    result = _graph(composer).run(_state())
+    result = _publish(_state(), composer)
     report = result.investigation_report
     assert report is not None and report.publication_status == "grounded"
     assert composer.rejudge_calls == 0
@@ -364,19 +351,19 @@ def test_graph_publishes_grounded_report_on_first_pass():
     assert result.verdict.level == VerdictLevel.INSUFFICIENT_EVIDENCE
 
 
-def test_graph_rejudges_then_publishes_grounded():
+def test_runtime_rejudges_then_publishes_grounded():
     broken = _draft(verdict=CandidateVerdict(
         level=VerdictLevel.SUSPICIOUS, threat_type="unknown",
         summary="引用未知证据的可疑结论", supporting_refs=["ghost-ref"],
     ))
     composer = _ScriptedComposer([broken, _draft()])
-    result = _graph(composer).run(_state())
+    result = _publish(_state(), composer)
     assert composer.rejudge_calls == 1
     assert result.investigation_report.publication_status == "grounded"
     assert result.budget.report_rejudgments_used == 1
 
 
-def test_graph_publishes_fallback_when_rejudgment_exhausted():
+def test_runtime_publishes_fallback_when_rejudgment_exhausted():
     broken = _draft(verdict=CandidateVerdict(
         level=VerdictLevel.SUSPICIOUS, threat_type="unknown",
         summary="始终引用未知证据", supporting_refs=["ghost-ref"],
@@ -384,7 +371,7 @@ def test_graph_publishes_fallback_when_rejudgment_exhausted():
     state = _state()
     state.budget.max_report_rejudgments = 1
     composer = _ScriptedComposer([broken, broken])
-    result = _graph(composer).run(state)
+    result = _publish(state, composer)
     report = result.investigation_report
     assert report.publication_status == "fallback"
     assert report.verdict.level == VerdictLevel.INSUFFICIENT_EVIDENCE

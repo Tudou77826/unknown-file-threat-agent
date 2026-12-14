@@ -775,7 +775,7 @@ def run_demo_comparison(
             "content_digest": metadata.content_digest,
             "random_seed": metadata.random_seed,
             "default_focus_profile": settings.demo.data_profile,
-            "judgment_planner": "structured-data-tool",
+            "judgment_planner": "framework-middleware",
             "response_planner": "structured",
             "rag_adapter": settings.knowledge.adapter,
         },

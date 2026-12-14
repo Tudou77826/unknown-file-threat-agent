@@ -2,12 +2,16 @@ from __future__ import annotations
 
 import json
 
-from langchain_core.messages import HumanMessage, SystemMessage
+import pytest
+from langchain_core.language_models.fake_chat_models import FakeListChatModel
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+
+from middleware_harness import scripted_model, scripted_runner, seed_store
 
 from threat_agent.bootstrap.settings import AppSettings
 from threat_agent.case_management import initialize_state
-from threat_agent.contracts import InvestigationToolLedger, InvestigationToolTrace
-from threat_agent.judgment.application.data_tool_planner import StructuredDataToolPlanner
+from threat_agent.data_foundation import SQLiteInvestigationDataAdapter
+from threat_agent.judgment.application.reporting import report_context
 from threat_agent.shared.tokenizer import estimate_tokens
 
 
@@ -18,39 +22,6 @@ def _state():
     })
 
 
-class _FakeModel:
-    model_name = "fake-model"
-
-    def bind_tools(self, tools, **_kwargs):
-        self.bound_tools = tools
-        return self
-
-
-def _planner():
-    return StructuredDataToolPlanner(
-        _FakeModel(),
-        context_window_tokens=100000,
-        output_reserve_tokens=4096,
-    )
-
-
-def _trace(tool_name: str, returned_count: int) -> InvestigationToolTrace:
-    return InvestigationToolTrace(
-        sequence=1,
-        tool_name=tool_name,
-        arguments={},
-        result_type="ActivityQueryResult",
-        result={
-            "execution_boundary": {"returned_count": returned_count},
-            "activities": [
-                {"activity_type": "process", "executable": "/tmp/sysupd", "pid": 1234}
-            ] if returned_count else [],
-        },
-        tool_call_id=f"call-{tool_name}",
-        model_message={},
-    )
-
-
 def test_tokenizer_weights_cjk_higher_than_ascii():
     ascii_tokens = estimate_tokens("a" * 100)
     cjk_tokens = estimate_tokens("中" * 100)
@@ -58,13 +29,13 @@ def test_tokenizer_weights_cjk_higher_than_ascii():
     assert estimate_tokens("") >= 1
 
 
-def test_settings_context_window_default_and_override():
-    settings = AppSettings.load()
+def test_settings_context_window_default_and_override(tmp_path):
+    settings = AppSettings.load(env_file=tmp_path / "no.env", environ={})
     assert settings.judgment_model.context_window_tokens == 100000
     assert settings.response_model.context_window_tokens == 100000
     assert settings.report_model.context_window_tokens == 100000
     # Per-role override wins over the common fallback.
-    override = AppSettings.load(environ={
+    override = AppSettings.load(env_file=tmp_path / "no.env", environ={
         "MODEL_CONTEXT_WINDOW_TOKENS": "100000",
         "JUDGMENT_MODEL_CONTEXT_WINDOW_TOKENS": "64000",
     })
@@ -72,125 +43,98 @@ def test_settings_context_window_default_and_override():
     assert override.response_model.context_window_tokens == 100000
 
 
-def test_case_context_is_byte_stable_without_dynamic_fields():
-    planner = _planner()
+@pytest.fixture
+def data(tmp_path):
+    store = seed_store(tmp_path)
+    try:
+        yield SQLiteInvestigationDataAdapter(store)
+    finally:
+        store.close()
+
+
+def _run(data, *rounds, **options):
     state = _state()
-    state.budget.iterations_used = 1
-    first = planner._case_context(state)
-    state.budget.iterations_used = 29
-    second = planner._case_context(state)
-    assert first == second
-    serialized = json.dumps(first, ensure_ascii=False)
-    assert "budget" not in serialized
-    assert "iterations_used" not in serialized
-    assert "round" not in serialized
+    model = scripted_model(*rounds)
+    runner = scripted_runner(state, model=model, data=data, **options)
+    return model.seen, runner.run(state)
 
 
-def test_messages_layout_keeps_stable_prefix_and_trailing_dynamic():
-    planner = _planner()
-    state = _state()
-    state.tool_ledger.traces.append(_trace("query_process_activities", 3))
-    messages = planner._messages(state)
-    assert isinstance(messages[0], SystemMessage)
-    assert isinstance(messages[1], HumanMessage)
-    # Stable prefix must not carry dynamic fields.
-    assert "iterations_used" not in messages[1].content
-    assert "budget" not in messages[1].content
-    # Last message carries the progress projection.
-    last = messages[-1]
-    assert isinstance(last, HumanMessage)
-    assert "queried_domains" in last.content
-    assert "unqueried_domains" in last.content
+def test_case_briefing_stays_stable_across_turns(data):
+    seen, result = _run(data, [("query_process_activities", {})], [("query_file_activities", {})])
+    assert len(seen) == 3 and result.budget.iterations_used == 3
+    briefing = seen[0][1]
+    assert isinstance(briefing, HumanMessage)
+    assert "/tmp/a" in briefing.content
+    assert all(key not in briefing.content for key in ("budget", "iterations_used", "调查预算"))
+    assert all(messages[1].content == briefing.content for messages in seen)
 
 
-def test_messages_expose_exactly_one_leading_system_message():
-    # qwen/DashScope rejects any conversation with more than one system
-    # message; everything injected mid-conversation must use another role.
-    planner = _planner()
-    state = _state()
-    state.budget.iterations_used = 20  # past the reminder threshold
-    for tool_name in (
-        "query_process_activities",
-        "query_network_activities",
-        "query_file_activities",
-    ):
-        state.tool_ledger.traces.append(_trace(tool_name, 5))
-    messages = planner._messages(state)
-    system = [m for m in messages if isinstance(m, SystemMessage)]
-    assert len(system) == 1
-    assert messages[0] is system[0]
+def test_only_one_leading_system_message_even_after_tool_results(data):
+    seen, _ = _run(data, [("query_process_activities", {}), ("query_network_activities", {})])
+    for messages in seen:
+        assert [i for i, m in enumerate(messages) if isinstance(m, SystemMessage)] == [0]
+    assert len([m for m in seen[-1] if isinstance(m, ToolMessage)]) == 2
 
 
-def test_compaction_summary_replays_as_human_message():
-    planner = _planner()
-    state = _state()
-    planner._compaction_summary = "已查询进程与网络域，发现 C2 连接证据。"
-    planner._replay_from = 1
-    state.tool_ledger.traces.append(_trace("query_process_activities", 3))
-    state.tool_ledger.traces.append(_trace("query_file_activities", 2))
-    messages = planner._messages(state)
-    system = [m for m in messages if isinstance(m, SystemMessage)]
-    assert len(system) == 1
-    summary = messages[2]
-    assert isinstance(summary, HumanMessage)
-    assert "C2 连接证据" in summary.content
-
-
-def test_progress_projection_marks_unqueried_when_all_domains_queried():
-    planner = _planner()
-    state = _state()
-    for tool_name in (
-        "query_process_activities",
-        "query_file_activities",
-        "query_network_activities",
-        "query_socket_activities",
-        "query_service_activities",
-        "query_package_activities",
-        "query_asset_activities",
-        "query_authentication_activities",
-        "query_extension_activities",
-    ):
-        state.tool_ledger.traces.append(_trace(tool_name, 1))
-    progress = planner._build_progress(state)
-    assert "process" in progress["queried_domains"]
-    assert progress["unqueried_domains"] == []
-
-
-def test_progress_projection_lists_unqueried_domains():
-    planner = _planner()
-    state = _state()
-    state.tool_ledger.traces.append(_trace("query_process_activities", 1))
-    progress = planner._build_progress(state)
-    assert "file" in progress["unqueried_domains"]
-    assert "network" in progress["unqueried_domains"]
-
-
-def test_tool_history_truncation_keeps_call_result_pairs():
-    planner = _planner()
-    state = _state()
-    for tool_name in (
-        "query_process_activities",
-        "query_network_activities",
-        "query_file_activities",
-    ):
-        state.tool_ledger.traces.append(_trace(tool_name, 5))
-    messages = planner._messages(state)
-    # Count AIMessage/ToolMessage pairs between prefix and trailing dynamic.
-    body = messages[2:-1]
-    tool_calls = [m for m in body if m.type == "ai"]
-    tool_results = [m for m in body if m.type == "tool"]
-    assert len(tool_calls) == len(tool_results)
-
-
-def test_tool_history_respects_token_budget():
-    planner = StructuredDataToolPlanner(
-        _FakeModel(), context_window_tokens=8192, output_reserve_tokens=4096
+@pytest.fixture
+def compacted(data):
+    # The middleware retains a recent tail. Exceed both that tail and the summary trigger.
+    return _run(
+        data, *[[("query_process_activities", {})] for _ in range(13)],
+        context_window_tokens=800,
+        summarizer_model=FakeListChatModel(responses=["摘要标记：已核对进程活动"]),
     )
-    state = _state()
-    # A huge result should still degrade through brief_result and fit the budget.
-    for tool_name in ("query_process_activities", "query_file_activities"):
-        state.tool_ledger.traces.append(_trace(tool_name, 5))
-    messages = planner._messages(state)
-    # The whole message list must stay well under the configured window.
-    total = sum(estimate_tokens(m.content) for m in messages if m.content)
-    assert total < 8192
+
+
+def test_compaction_replays_summary_as_human_message(compacted):
+    seen, result = compacted
+    last = seen[-1]
+    assert [i for i, msg in enumerate(last) if isinstance(msg, SystemMessage)] == [0]
+    assert any(isinstance(msg, HumanMessage) and "摘要标记" in msg.content for msg in last)
+    assert len(result.tool_ledger.query_results) == 13
+
+
+def test_compaction_keeps_complete_call_result_pairs(compacted):
+    seen, _ = compacted
+    last = seen[-1]
+    calls = [call["id"] for m in last if isinstance(m, AIMessage) for call in m.tool_calls]
+    replies = [m.tool_call_id for m in last if isinstance(m, ToolMessage)]
+    assert 0 < len(calls) < 13
+    assert calls == replies
+
+
+def test_report_receives_all_queried_domains_even_for_empty_results(data):
+    domains = {"process", "file", "network", "socket", "service", "package",
+               "asset", "authentication", "extension"}
+    _, result = _run(data, [(f"query_{domain}_activities", {}) for domain in sorted(domains)])
+    queries = report_context(result)["query_results"]
+    assert len(queries) == len(domains)
+    assert {q["execution_boundary"]["applied_scope"]["filters"]["activity_type"]
+            for q in queries} == domains
+    assert any(not q["activities"] for q in queries)
+
+
+def test_unqueried_domains_do_not_appear_as_empty_queries(data):
+    _, result = _run(data, [("query_process_activities", {"host_refs": ["missing"]})])
+    query, = report_context(result)["query_results"]
+    assert query["interface_definition"]["activity_types"] == ["process"]
+    assert query["execution_boundary"]["returned_count"] == 0
+    assert query["activities"] == []
+
+
+def test_oversized_activity_is_reduced_for_model_but_preserved_in_ledger(data, monkeypatch):
+    original = data.query_process
+
+    def large_result(query):
+        result = original(query)
+        result.activities[0].extension["unprojected_blob"] = "x" * 50000
+        return result
+
+    monkeypatch.setattr(data, "query_process", large_result)
+    seen, result = _run(data, [("query_process_activities", {})], context_window_tokens=8192)
+    query, = result.tool_ledger.query_results
+    assert len(query.activities[0].extension["unprojected_blob"]) == 50000
+    reply, = [m for m in seen[-1] if isinstance(m, ToolMessage)]
+    assert "unprojected_blob" not in reply.content
+    assert json.loads(reply.content)["activities"][0]["activity_id"] == query.activities[0].activity_id
+    assert sum(estimate_tokens(msg.content) for msg in seen[-1]) < 8192
