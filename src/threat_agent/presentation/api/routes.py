@@ -11,6 +11,7 @@ import csv
 import html
 import io
 import json
+import logging
 import time
 from urllib.parse import quote
 from pathlib import Path
@@ -30,6 +31,7 @@ from ..projection.case_projector import case_read_payload
 from ..read_model.store import CaseReadStore
 from ..read_model.demo_store import DemoComparisonStore
 from . import pages
+from .review_page import render_review, render_run_review
 from .run_trace import project_run_trace
 from .conversation import project_conversation, render_conversation, render_conversation_content
 
@@ -128,6 +130,19 @@ def fmt_token_pair(u: dict) -> str:
     return f"{k(inpt)} / {k(out)}"
 
 
+logger = logging.getLogger(__name__)
+
+
+class TrajectoryReviewPort(Protocol):
+    def view(self, source: str) -> dict[str, Any]: ...
+
+    def headlines(self, baseline: str) -> dict[str, str]: ...
+
+    def start(self, source: str) -> dict[str, Any]: ...
+
+    def job(self, source: str) -> dict[str, Any]: ...
+
+
 def create_app(
     store: CaseReadStore,
     demo_store: DemoComparisonStore | None = None,
@@ -142,6 +157,7 @@ def create_app(
     case_preview: bool = False,
     skills_overview: dict | None = None,
     eval_service: EvalServicePort | None = None,
+    review_service: TrajectoryReviewPort | None = None,
 ) -> FastAPI:
     app = FastAPI(title="Unknown File Threat Agent", version="2.0")
 
@@ -523,7 +539,10 @@ def create_app(
         if eval_service is None:
             raise HTTPException(status_code=503, detail="Eval service is not configured")
         try:
-            return eval_service.get_baseline(name)
+            detail = eval_service.get_baseline(name)
+            if review_service is not None:
+                detail["review_headlines"] = review_service.headlines(name)
+            return detail
         except KeyError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
 
@@ -549,6 +568,36 @@ def create_app(
             raise HTTPException(status_code=422, detail=str(error)) from error
         except RuntimeError as error:
             raise HTTPException(status_code=409, detail=str(error)) from error
+
+    # ------------------------------------------------------------- 调查梳理
+
+    def _reviews() -> TrajectoryReviewPort:
+        if review_service is None:
+            raise HTTPException(status_code=503, detail="调查梳理没有启用")
+        return review_service
+
+    @app.get("/workbench/review", response_class=HTMLResponse)
+    def review_page(source: str):
+        # 工作台里的调查直接在运行页上看，只有评测的调查用单独一页
+        if source.startswith("run:"):
+            return RedirectResponse(f"/workbench/runs/{quote(source[4:], safe='')}")
+        try:
+            return render_review(_reviews().view(source))
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail="没有这次调查") from error
+
+    @app.post("/api/trajectory-review", status_code=202)
+    def start_review(source: str) -> dict[str, Any]:
+        try:
+            return _reviews().start(source)
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail="没有这次调查") from error
+        except RuntimeError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+
+    @app.get("/api/trajectory-review/job")
+    def review_job(source: str) -> dict[str, Any]:
+        return _reviews().job(source)
 
     # ------------------------------------------------------------- debug
 
@@ -908,6 +957,8 @@ def create_app(
             detail = eval_service.get_baseline(name)
         except KeyError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
+        if review_service is not None:
+            detail["review_headlines"] = review_service.headlines(name)
         return pages.render_eval_detail(detail)
 
     @app.get("/workbench/compare", response_class=HTMLResponse)
@@ -1038,6 +1089,12 @@ def create_app(
                 elif d.get("reduced") is True:
                     mw_triggers["ReducerMiddleware"] = mw_triggers.get("ReducerMiddleware", 0) + 1
         phases_html = entries_html(trajectory.phase_entries)
+        review_html = ""
+        if review_service is not None and status in {"completed", "failed"}:
+            try:
+                review_html = render_run_review(review_service.view(f"run:{run_id}"))
+            except Exception:  # 梳理只是附加信息，算不出来不能影响看调查本身
+                logger.exception("无法对照调查步骤：%s", run_id)
         knowledge_html = "".join(
             pages.knowledge_card_html(item) for item in knowledge_items
         ) or "<p class='muted'>本次运行没有知识检索记录</p>"
@@ -1549,6 +1606,7 @@ def create_app(
             conversation_html="<div class='card'><p class='muted'>选择此标签后加载对话记录。</p></div>",
             metrics=metrics,
             banner=banner,
+            review_html=review_html,
             pipeline_html=pipeline_html,
             inline_approval=inline_approval,
             rejections_html=rejections_html,

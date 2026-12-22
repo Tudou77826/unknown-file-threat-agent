@@ -11,6 +11,7 @@ from __future__ import annotations
 import html as _html
 import json as _json
 import re as _re
+from urllib.parse import quote
 
 from . import eval_comparison, report_scene, skill_reader
 from .workbench_layout import (RUN_LAYOUT_CSS, SHARED_LAYOUT_CSS,
@@ -2146,7 +2147,7 @@ def render_eval_list(overview: dict) -> str:
             "const EV_DATA=" + baselines_json + ";"
             "const EV_SUITE_DESC=" + suite_desc_json + ";"
             "let evSuite=" + _json.dumps(default_suite, ensure_ascii=False) + ";"
-            "let evCases=[],evCaseFilter='fail',evCasePage=1,evCasePer=12,evLoadedName='',evJobTimer=null;"
+            "let evCases=[],evCaseFilter='fail',evCasePage=1,evCasePer=12,evLoadedName='',evHeadlines=null,evJobTimer=null;"
             "function evFmtK(v){if(v==null)return '—';const n=Number(v);if(n>=1e6)return (n/1e6).toFixed(2)+'M';if(n>=1e3)return (n/1e3).toFixed(1)+'k';return String(Math.round(n));}"
             "function evFmtSec(v){if(v==null)return '—';const s=Number(v);return s>=60?(s/60).toFixed(1)+'m':s.toFixed(1)+'s';}"
             "function evIsFormal(b){const n=String(b.name||'').toLowerCase();return (b.ok_count||0)>0 && b.ok_count===b.runs_count && !b.smoke && !n.includes('smoke') && !n.startsWith('_');}"
@@ -2190,10 +2191,20 @@ def render_eval_list(overview: dict) -> str:
             "  if(scrollToBox)card.scrollIntoView({behavior:'smooth',block:'start'});"
             "  const {ok,data,error}=await safeFetch('/api/eval/baselines/'+encodeURIComponent(name));"
             "  if(evLoadedName!==name)return; if(!ok){document.getElementById('ev-case-rows').innerHTML='<p class=\"muted\" style=\"padding:12px 0\">加载失败：'+esc(error)+'</p>';return;}"
+            "  evHeadlines=data.review_headlines||null;"
             "  evCases=(data.cases||[]).map(c=>({raw:c,role:evCaseRole(c),exp:evExplainCase(c)}));"
             "  const failCnt=evCases.filter(x=>x.exp.state!=='ok').length;"
             "  evCaseFilter='fail';"
             "  renderCases();"
+            "}"
+            "function evReview(c){"
+            "  if(!evHeadlines)return '';"
+            "  return (c.runs||[]).filter(r=>r.run_id).map((r,i,all)=>{"
+            "    const dir=r.run_id.replaceAll('#','_');const said=evHeadlines[dir];"
+            "    return '<div style=\"margin-top:5px;color:var(--ink);font-weight:400\">'+(said?esc(said)+' ':'')"
+            "      +'<a href=\"/workbench/review?source='+encodeURIComponent('eval:'+evLoadedName+'/'+dir)+'\">'"
+            "      +(said?'看哪一步走偏了':'看每一步查了什么')+(all.length>1?'（第 '+(i+1)+' 次）':'')+'</a></div>';"
+            "  }).join('');"
             "}"
             "function renderCases(){"
             "  const failCnt=evCases.filter(x=>x.exp.state!=='ok').length;"
@@ -2219,7 +2230,7 @@ def render_eval_list(overview: dict) -> str:
             "    return '<div class=\"ev-crow\">'"
             "      +'<div><div><span class=\"mono\" style=\"font-weight:650\">'+esc(x.raw.case_id)+'</span> <span class=\"tag\">'+esc(x.role)+'</span></div>'+descHtml+'</div>'"
             "      +'<div><span class=\"pill '+x.exp.state+'\">'+esc(x.exp.badge)+'</span>'+expHtml+'</div>'"
-            "      +'<div class=\"ev-creason'+(x.exp.state!=='ok'?' bad':'')+'\">'+esc(x.exp.text)+'</div>'"
+            "      +'<div class=\"ev-creason'+(x.exp.state!=='ok'?' bad':'')+'\">'+esc(x.exp.text)+evReview(x.raw)+'</div>'"
             "      +'<div class=\"mono muted\" style=\"font-size:11.5px\">'+evFmtSec(r0.duration_seconds)+' · '+evFmtK(m.total_tokens)+'</div>'"
             "      +'</div>';"
             "  }).join('')||emptyState(evCaseFilter==='fail'?'当前基线全部场景已通过':'没有匹配的测试场景','可切换筛选条件查看其他案例。');"
@@ -2318,6 +2329,7 @@ def render_eval_detail(detail: dict) -> str:
     meta = detail.get("meta") or {}
     cases = detail.get("cases") or []
     markdown = str(detail.get("markdown") or "")
+    headlines = detail.get("review_headlines")
 
     dim_cards = "".join(
         "<div class='stat'>"
@@ -2361,6 +2373,16 @@ def render_eval_detail(detail: dict) -> str:
         err_html = f"<div style='color:var(--bad);font-size:11px;margin-top:3px'>{esc(str(err)[:160])}</div>" if err else ""
         desc = str(case.get("description") or "")
         desc_html = f"<div class='muted' style='font-size:11.5px;line-height:1.45;margin-top:3px'>{esc(desc)}</div>" if desc else ""
+        if headlines is not None:
+            for index, run in enumerate(runs, start=1):
+                directory = str(run.get("run_id") or "").replace("#", "_")
+                if not directory:
+                    continue
+                said = headlines.get(directory)
+                href = "/workbench/review?source=" + quote(f"eval:{name}/{directory}", safe="")
+                nth = f"（第 {index} 次）" if len(runs) > 1 else ""
+                desc_html += (f"<div style='font-size:12px;margin-top:4px'>{esc(said) + ' ' if said else ''}"
+                              f"<a href='{esc(href)}'>{'看哪一步走偏了' if said else '看每一步查了什么'}{nth}</a></div>")
         case_rows.append(
             "<tr>"
             f"<td><span class='mono' style='font-weight:600'>{esc(cid)}</span>{desc_html}<div style='margin-top:3px'>{tags}</div>{err_html}</td>"
@@ -2467,7 +2489,8 @@ def render_run(run_id: str, status: str, case_id: str, rounds_html: str,
                middleware_html: str = "",
                rounds_count: int = 0, events_count: int = 0,
                inline_approval: str = "", rejections_html: str = "",
-               last_seq: int = 0, token_usage: dict | None = None) -> str:
+               last_seq: int = 0, token_usage: dict | None = None,
+               review_html: str = "") -> str:
     usage = token_usage or {}
     tok_in = int(usage.get("input_tokens") or usage.get("prompt_tokens") or 0)
     tok_out = int(usage.get("output_tokens") or usage.get("completion_tokens") or 0)
@@ -2534,7 +2557,9 @@ def render_run(run_id: str, status: str, case_id: str, rounds_html: str,
         + '<button type="button" role="tab" data-run-tab="progress" id="run-tab-progress" aria-controls="run-pane-progress" aria-selected="true" tabindex="0">执行轨迹</button>'
         + '<button type="button" role="tab" data-run-tab="result" id="run-tab-result" aria-controls="run-pane-result" aria-selected="false" tabindex="-1">研判结果与处置</button>'
         + '<button type="button" role="tab" data-run-tab="conversation" id="run-tab-conversation" aria-controls="run-pane-conversation" aria-selected="false" tabindex="-1">AI 对话</button>'
-        + '<button type="button" role="tab" data-run-tab="runtime" id="run-tab-runtime" aria-controls="run-pane-runtime" aria-selected="false" tabindex="-1">运行时与调测</button></div>'
+        + '<button type="button" role="tab" data-run-tab="runtime" id="run-tab-runtime" aria-controls="run-pane-runtime" aria-selected="false" tabindex="-1">运行时与调测</button>'
+        + ('<button type="button" role="tab" data-run-tab="review" id="run-tab-review" aria-controls="run-pane-review" aria-selected="false" tabindex="-1">调查梳理</button>'
+           if review_html else '') + '</div>'
         + '<section class="run-tab-panel" id="run-pane-progress" role="tabpanel" aria-labelledby="run-tab-progress">'
         + '<div class="card" style="padding:14px 18px"><h2>调查进展 <span class="hint" id="live-hint"></span></h2>'
         + '<div id="live"></div>' + inline_approval + '<div class="rounds">' + rounds_html + '</div></div>'
@@ -2552,6 +2577,8 @@ def render_run(run_id: str, status: str, case_id: str, rounds_html: str,
         + '<div class="card"><h2>时间旅行（Checkpoint 调试）<span class="hint">可从任一历史检查点重放，不影响正式产物</span></h2>'
         + '<div id="cps" class="muted">加载中…</div></div>'
         + '</section>'
+        + ('<section class="run-tab-panel" id="run-pane-review" role="tabpanel" aria-labelledby="run-tab-review" hidden>'
+           + review_html + '</section>' if review_html else '')
         + '<div id="ev-backdrop" onclick="closeEvidenceDrawer()"></div>'
         + '<aside id="ev-drawer" aria-label="证据回溯抽屉"><div class="dh"><h3>证据回溯</h3>'
         + '<button type="button" class="btn ghost small" onclick="closeEvidenceDrawer()">关闭</button></div>'

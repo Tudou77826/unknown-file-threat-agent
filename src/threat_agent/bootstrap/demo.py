@@ -795,6 +795,7 @@ def workbench_application(settings: AppSettings):
     with ExitStack() as stack:
         from .eval_workbench import EvalOverviewService
         from .skill_tools import build_skills_overview
+        from .trajectory_review import build_trajectory_review_service
         from .workbench_bindings import (
             build_alert_intake,
             build_approval_service,
@@ -833,6 +834,8 @@ def workbench_application(settings: AppSettings):
             alert_intake=alert_intake,
             skills_overview=build_skills_overview(PROJECT_ROOT / "investigation_skills"),
             eval_service=EvalOverviewService(PROJECT_ROOT / "outputs" / "eval"),
+            review_service=build_trajectory_review_service(
+                settings, run_service, project_root=PROJECT_ROOT, investigation_data=data),
         )
         if alert_intake is not None:
             from ..case_management import AlertIntakePoller

@@ -174,6 +174,7 @@ class AppSettings(FrozenSettings):
     judgment_model: ModelSettings
     response_model: ModelSettings
     report_model: ModelSettings
+    review_model: ModelSettings
     demo: DemoSettings
     presentation: PresentationSettings
     observability: ObservabilitySettings
@@ -273,6 +274,23 @@ class AppSettings(FrozenSettings):
             disable_tls_verify=judgment_model.disable_tls_verify,
         )
 
+        # 调查梳理只在开发阶段由人点按钮触发，可以用比调查更强的模型；
+        # 不单独配置时沿用调查模型。
+        review_model = ModelSettings(
+            api_key=get("REVIEW_MODEL_API_KEY", judgment_model.api_key),
+            base_url=get("REVIEW_MODEL_API_BASE", judgment_model.base_url),
+            provider=get("REVIEW_MODEL_PROVIDER", judgment_model.provider),
+            model_name=get("REVIEW_MODEL_NAME", judgment_model.model_name),
+            max_tokens=get("REVIEW_MODEL_MAX_TOKENS", 32768),
+            context_window_tokens=judgment_model.context_window_tokens,
+            timeout_seconds=get("REVIEW_MODEL_TIMEOUT_SECONDS", 900),
+            max_retries=get("REVIEW_MODEL_MAX_RETRIES", 1),
+            temperature=0,
+            reasoning_effort=get("REVIEW_MODEL_REASONING_EFFORT", common_reasoning_effort),
+            disable_proxy=judgment_model.disable_proxy,
+            disable_tls_verify=judgment_model.disable_tls_verify,
+        )
+
         settings = cls(
             application=ApplicationSettings(
                 default_tenant=get("THREAT_AGENT_DEFAULT_TENANT", "default"),
@@ -327,6 +345,7 @@ class AppSettings(FrozenSettings):
             judgment_model=judgment_model,
             response_model=response_model,
             report_model=report_model,
+            review_model=review_model,
             demo=DemoSettings(
                 data_store_path=path(
                     "DEMO_DATA_STORE_PATH", PROJECT_ROOT / "outputs" / "demo-reference.sqlite"
@@ -459,6 +478,11 @@ def build_response_model(settings: AppSettings | None = None):
 def build_report_model(settings: AppSettings | None = None):
     loaded = settings or AppSettings.load()
     return build_chat_model(loaded.report_model)
+
+
+def build_review_model(settings: AppSettings | None = None):
+    loaded = settings or AppSettings.load()
+    return build_chat_model(loaded.review_model)
 
 
 def format_effective_settings(settings: AppSettings) -> str:

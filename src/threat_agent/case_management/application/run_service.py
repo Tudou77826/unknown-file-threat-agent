@@ -15,7 +15,9 @@ Write-ownership invariants (architecture test rule 5):
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import json
+import logging
 import re
 import threading
 import uuid
@@ -39,6 +41,8 @@ from ..adapters.runtime_store import SQLiteInvestigationRuntimeStore
 from ..adapters.checkpointing import LifecycleStopEvent
 from ..ports.execution import CaseResolver, ExecutionPort
 from .trajectory import build_trajectory
+
+logger = logging.getLogger(__name__)
 
 _EVENT_TYPE = {
     "thinking": "model",
@@ -234,8 +238,19 @@ class RunService:
         self._closing = False
         self._store_closed = False
         self._drained = threading.Event()
+        self._finished_callback: Callable[[str], None] | None = None
 
     # ------------------------------------------------------------------ API
+
+    def on_finished(self, callback: Callable[[str], None]) -> None:
+        """调查结束（成功、失败或超时）后，在同一工作线程里执行一次；不影响调查结果。"""
+        self._finished_callback = callback
+
+    def put_artifact(self, run_id: str, artifact_type: str, payload: dict[str, Any]) -> None:
+        self.runtime_store.put_artifact(self.tenant_id, run_id, artifact_type, payload)
+
+    def get_artifact(self, run_id: str, artifact_type: str) -> dict[str, Any] | None:
+        return self.runtime_store.get_artifact(self.tenant_id, run_id, artifact_type)
 
     def start(self, dataset_id: str, profile_id: str) -> str:
         case_id = self.resolve_case(dataset_id, profile_id)
@@ -589,6 +604,12 @@ class RunService:
         try:
             with self._execution_lock:
                 self._execute_locked(request)
+            # 结果已经发布、执行位已经让出，下一次调查不用等它
+            if self._finished_callback is not None and not self._closing:
+                try:
+                    self._finished_callback(request.run_id)
+                except Exception:
+                    logger.exception("调查结束后的处理失败：%s", request.run_id)
         finally:
             with self._emit_lock:
                 self._active_runs.discard(request.run_id)
