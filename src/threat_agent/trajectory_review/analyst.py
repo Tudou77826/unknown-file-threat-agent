@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 import json
 import re
-from typing import Any
+from typing import Any, TypeVar
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from .facts import READING_TOOLS
 from .models import ASPECTS, Review, StepFact, TrajectoryFacts
 
+_Schema = TypeVar("_Schema", bound=BaseModel)
+_Answer = TypeVar("_Answer")
 MAX_ATTEMPTS = 3
 _THOUGHT_LIMIT = 3000
 _STATE_TEXT = {
@@ -170,12 +173,12 @@ def render_facts(facts: TrajectoryFacts, context: AnalystContext) -> str:
     return "\n".join(lines)
 
 
-def _squeeze(text: str) -> str:
+def squeeze(text: str) -> str:
     return re.sub(r"\s+", "", text)
 
 
-def _step_words(step: StepFact) -> str:
-    return _squeeze("\n".join([*step.thoughts, step.summary, *step.statements,
+def step_words(step: StepFact) -> str:
+    return squeeze("\n".join([*step.thoughts, step.summary, *step.statements,
                                *(finding.claim + finding.reason for finding in step.findings)]))
 
 
@@ -189,7 +192,7 @@ def _tidy(review: Review, facts: TrajectoryFacts) -> Review:
             continue
         if step.kind != "query":
             item.missed_records = []
-        if not item.misread or not _step_words(step):
+        if not item.misread or not step_words(step):
             item.quote = ""
     return review
 
@@ -216,9 +219,9 @@ def check_review(review: Review, facts: TrajectoryFacts) -> list[str]:
                 problems.append(f"{item.step} 的 missed_records 引用了不存在的 {ref}")
             elif ref not in missed and record.state != "not_queried":
                 problems.append(f"{item.step} 的 missed_records 里 {ref} 不是这一步漏掉的（{_STATE_TEXT[record.state]}）")
-        if item.misread and not item.quote and _step_words(step):
+        if item.misread and not item.quote and step_words(step):
             problems.append(f"{item.step} 写了 misread 但没有给出原话；给不出原话就清空 misread")
-        if item.quote and _squeeze(item.quote) not in _step_words(step):
+        if item.quote and squeeze(item.quote) not in step_words(step):
             problems.append(f"{item.step} 的 quote 在这一步的原文里找不到，必须逐字复制一句，不能拼接或省略")
     if sorted(item.aspect for item in review.aspects) != sorted(ASPECTS):
         problems.append(f"aspects 必须正好包含：{'、'.join(ASPECTS)}")
@@ -244,20 +247,19 @@ def _receive(model: Any, messages: list[tuple[str, str]]) -> Any:
     return response
 
 
-def _parse(text: str) -> Review:
+def parse_json(text: str, schema: type[_Schema]) -> _Schema:
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.S)
     start, end = text.find("{"), text.rfind("}")
     if start < 0 or end <= start:
         raise ValueError("输出里没有 JSON 对象")
-    return Review.model_validate(json.loads(text[start:end + 1], strict=False))
+    return schema.model_validate(json.loads(text[start:end + 1], strict=False))
 
 
-def analyse(facts: TrajectoryFacts, model: Any, context: AnalystContext) -> tuple[Review, dict[str, int]]:
-    if not facts.steps:
-        raise ReviewRejected("这次运行没有留下可以梳理的步骤")
-    guide = _OUTPUT_GUIDE.replace("ASPECT_KEYS", " | ".join(f"{key}（{title}）" for key, title in ASPECTS.items()))
-    request = f"{render_facts(facts, context)}\n\n---\n{guide}"
-    messages: list[tuple[str, str]] = [("system", SYSTEM_PROMPT), ("human", request)]
+def ask(model: Any, system: str, request: str, accept: Callable[[str], tuple[_Answer, list[str]]],
+        ) -> tuple[_Answer, dict[str, int]]:
+    """提问并核对；accept 返回（结果，与事实对不上的地方），有问题就带着原因退回重写。"""
+
+    messages: list[tuple[str, str]] = [("system", system), ("human", request)]
     usage = {"input_tokens": 0, "output_tokens": 0, "attempts": 0}
     problems: list[str] = []
     for _ in range(MAX_ATTEMPTS):
@@ -268,14 +270,25 @@ def analyse(facts: TrajectoryFacts, model: Any, context: AnalystContext) -> tupl
             usage[key] += int(counted.get(key) or 0)
         text = _text_of(response)
         try:
-            review = _tidy(_parse(text), facts)
-            problems = check_review(review, facts)
+            answer, problems = accept(text)
             if not problems:
-                return review, usage
+                return answer, usage
         except ValidationError as error:
             problems = [f"{'.'.join(map(str, item['loc']))}：{item['msg']}" for item in error.errors()[:8]]
         except ValueError as error:
             problems = [f"JSON 无法解析：{error}"]
         messages = [*messages[:2], ("ai", text or "（空）"),
                     ("human", "程序核对发现下面的问题，请改正后重新输出完整 JSON：\n- " + "\n- ".join(problems[:12]))]
-    raise ReviewRejected("模型给出的梳理与事实对不上：" + "；".join(problems[:3]))
+    raise ReviewRejected("模型给出的内容与事实对不上：" + "；".join(problems[:3]))
+
+
+def analyse(facts: TrajectoryFacts, model: Any, context: AnalystContext) -> tuple[Review, dict[str, int]]:
+    if not facts.steps:
+        raise ReviewRejected("这次运行没有留下可以梳理的步骤")
+    guide = _OUTPUT_GUIDE.replace("ASPECT_KEYS", " | ".join(f"{key}（{title}）" for key, title in ASPECTS.items()))
+
+    def accept(text: str) -> tuple[Review, list[str]]:
+        review = _tidy(parse_json(text, Review), facts)
+        return review, check_review(review, facts)
+
+    return ask(model, SYSTEM_PROMPT, f"{render_facts(facts, context)}\n\n---\n{guide}", accept)

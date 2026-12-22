@@ -253,7 +253,7 @@ class TrajectoryReviewService:
             return None
         return data
 
-    def _context(self) -> AnalystContext:
+    def context(self) -> AnalystContext:
         from ..judgment.application.tool_registry import TOOL_DEFINITIONS
 
         tools = []
@@ -268,7 +268,7 @@ class TrajectoryReviewService:
         if self.model_factory is None:
             raise RuntimeError("还没有配置用于梳理的模型")
         facts = self.facts(source)
-        review, usage = analyse(facts, self.model_factory(), self._context())
+        review, usage = analyse(facts, self.model_factory(), self.context())
         payload = {
             "source": source, "model": self.model_name,
             "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -339,7 +339,7 @@ class TrajectoryReviewService:
 def build_trajectory_review_service(settings: AppSettings, run_service: Any, *, project_root: Path,
                                     investigation_data: InvestigationDataPort | None = None,
                                     ) -> TrajectoryReviewService:
-    """用调查所用的同一个数据接口，并在每次调查结束后留下对照数据。"""
+    """用调查所用的同一个数据接口，对照出漏查的记录。"""
 
     @contextmanager
     def local_data() -> Iterator[InvestigationDataPort]:
@@ -351,7 +351,7 @@ def build_trajectory_review_service(settings: AppSettings, run_service: Any, *, 
 
     model = settings.review_model
     ready = model.api_key is not None and bool(model.model_name)
-    service = TrajectoryReviewService(
+    return TrajectoryReviewService(
         eval_root=project_root / "outputs" / "eval",
         output_root=project_root / "outputs" / "trajectory-review",
         case_roots=[project_root / "validation_cases", project_root / "validation_cases_staging"],
@@ -362,5 +362,3 @@ def build_trajectory_review_service(settings: AppSettings, run_service: Any, *, 
         model_factory=(lambda: build_review_model(settings)) if ready else None,
         model_name=model.model_name or "",
     )
-    run_service.on_finished(service.compare)
-    return service

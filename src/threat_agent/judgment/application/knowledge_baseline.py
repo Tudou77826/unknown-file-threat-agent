@@ -83,6 +83,13 @@ def build_baseline_consultation(state: InvestigationState) -> KnowledgeConsultat
     )
 
 
+def consultation_query(request: KnowledgeConsultation) -> str:
+    """检索时用的内容，供事后查看这次知识是怎么查出来的。"""
+
+    context = request.context
+    return "；".join([*context.verified_behaviors, *context.open_hypotheses, *context.telemetry_field_ids])[:1000]
+
+
 def record_consultation(
     ledger: InvestigationToolLedger,
     result: KnowledgeConsultationResult,

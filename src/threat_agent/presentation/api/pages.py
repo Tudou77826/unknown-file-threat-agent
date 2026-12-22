@@ -1677,7 +1677,8 @@ _CORPUS_DESC = {
 }
 
 
-def render_knowledge(adapter: str, profile: str | None, catalog: dict | None, stats: dict) -> str:
+def render_knowledge(adapter: str, profile: str | None, catalog: dict | None, stats: dict,
+                     gaps_html: str = "", gaps_open: int = 0) -> str:
     def esc(v):
         return _html.escape("" if v is None else str(v))
 
@@ -1772,6 +1773,9 @@ def render_knowledge(adapter: str, profile: str | None, catalog: dict | None, st
         ".kb-recent>summary::after{content:'›';margin-left:auto;color:#94a3b8;font-size:15px;transition:transform .15s}"
         ".kb-recent[open]>summary::after{transform:rotate(90deg)}"
         "[hidden]{display:none!important}"
+        ".kb-tabs{display:flex;gap:6px;margin-bottom:14px}.kb-tabs button{border:0;border-radius:8px;padding:7px 14px;"
+        "background:transparent;color:#61746f;cursor:pointer;font-size:13px;font-weight:600}"
+        ".kb-tabs button[aria-selected='true']{background:#e4f5f1;color:#0b746a}.kb-tabs button:hover{background:#eff8f6}"
         "</style>"
     )
 
@@ -1899,7 +1903,23 @@ def render_knowledge(adapter: str, profile: str | None, catalog: dict | None, st
         + "".join(recent_rows) + "</tbody></table></details>"
     ) if recent_rows else ""
 
-    return shell("知识库", "kb", kb_css + main_html + recent_html, sub="多语料库目录与检索")
+    content = main_html + recent_html
+    if gaps_html:
+        count = f" {gaps_open}" if gaps_open else ""
+        content = (
+            "<div class='kb-tabs' role='tablist' aria-label='知识库'>"
+            "<button type='button' role='tab' id='kb-tab-list' aria-controls='kb-pane-list' aria-selected='true'>现有知识</button>"
+            f"<button type='button' role='tab' id='kb-tab-gaps' aria-controls='kb-pane-gaps' aria-selected='false'>该补什么{count}</button></div>"
+            f"<div role='tabpanel' id='kb-pane-list' aria-labelledby='kb-tab-list'>{content}</div>"
+            f"<div role='tabpanel' id='kb-pane-gaps' aria-labelledby='kb-tab-gaps' hidden>{gaps_html}</div>"
+            "<script>(()=>{const tabs=[...document.querySelectorAll('.kb-tabs button')];"
+            "function open(tab){tabs.forEach(t=>{const on=t===tab;t.setAttribute('aria-selected',on);"
+            "document.getElementById(t.getAttribute('aria-controls')).hidden=!on});"
+            "history.replaceState(null,'',tab.id==='kb-tab-gaps'?'#gaps':location.pathname)}"
+            "tabs.forEach(t=>t.addEventListener('click',()=>open(t)));"
+            "if(location.hash==='#gaps')open(document.getElementById('kb-tab-gaps'))})()</script>"
+        )
+    return shell("知识库", "kb", kb_css + content, sub="现有知识，以及从调查里看出来该补什么" if gaps_html else "多语料库目录与检索")
 
 
 def render_compare(a: str, b: str) -> str:

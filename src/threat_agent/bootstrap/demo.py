@@ -794,6 +794,7 @@ def workbench_application(settings: AppSettings):
     """Use one provider for admission, data browsing, execution and checkpoint recovery."""
     with ExitStack() as stack:
         from .eval_workbench import EvalOverviewService
+        from .knowledge_advice import build_knowledge_advice_service
         from .skill_tools import build_skills_overview
         from .trajectory_review import build_trajectory_review_service
         from .workbench_bindings import (
@@ -818,6 +819,18 @@ def workbench_application(settings: AppSettings):
         alert_intake = build_alert_intake(settings, run_service, data)
         if alert_intake is not None:
             stack.callback(alert_intake.close)
+        reviews = build_trajectory_review_service(
+            settings, run_service, project_root=PROJECT_ROOT, investigation_data=data)
+        advice = build_knowledge_advice_service(settings, reviews, project_root=PROJECT_ROOT)
+
+        def after_run(run_id: str) -> None:
+            try:
+                reviews.compare(run_id)
+            finally:
+                # 对照失败也能看出知识缺口，只是看不到漏查的记录
+                advice.after_run(run_id)
+
+        run_service.on_finished(after_run)
         app = create_app(
             InMemoryCaseReadStore(),
             None,
@@ -834,8 +847,8 @@ def workbench_application(settings: AppSettings):
             alert_intake=alert_intake,
             skills_overview=build_skills_overview(PROJECT_ROOT / "investigation_skills"),
             eval_service=EvalOverviewService(PROJECT_ROOT / "outputs" / "eval"),
-            review_service=build_trajectory_review_service(
-                settings, run_service, project_root=PROJECT_ROOT, investigation_data=data),
+            review_service=reviews,
+            advice_service=advice,
         )
         if alert_intake is not None:
             from ..case_management import AlertIntakePoller

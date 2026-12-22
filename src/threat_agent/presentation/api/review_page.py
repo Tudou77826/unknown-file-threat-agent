@@ -107,6 +107,10 @@ if(btn){btn.addEventListener('click',async()=>{busy();
  if(r.ok){setTimeout(poll,3000)}else{const e=await r.json().catch(()=>({}));btn.disabled=false;btn.textContent='再试一次';msg.textContent=e.detail||'启动失败'}});
  if(__RUNNING__){busy();poll()}}
 if(comparing){(async function wait(){try{const r=await fetch(url);if(r.ok&&!(await r.json()).comparing){show();return}}catch(e){}setTimeout(wait,2000)})()}
+// 从知识库页点过来时，直接打开这个标签页并停在那一步
+(()=>{const pane=document.getElementById('run-pane-review'),tab=document.getElementById('run-tab-review');
+const t=location.hash&&document.getElementById(location.hash.slice(1));
+if(tab&&t&&pane&&(t===pane||pane.contains(t)))addEventListener('load',()=>{tab.click();if(t!==pane)t.scrollIntoView();else scrollTo(0,0)})})();
 addEventListener('hashchange',()=>{const t=document.querySelector(location.hash||'x');if(t&&t.tagName==='DETAILS')t.open=true});
 })();
 """
@@ -125,7 +129,8 @@ def _verdict(value: str) -> str:
 
 
 class _Page:
-    def __init__(self, payload: dict[str, Any]) -> None:
+    def __init__(self, payload: dict[str, Any], advice_html: str = "") -> None:
+        self.advice_html = advice_html
         self.source = payload["source"]
         self.facts = payload["facts"]
         self.saved = payload.get("saved") or {}
@@ -292,7 +297,8 @@ class _Page:
             conditions = [item for item in call["conditions"]
                           if not item.startswith("时间") or item in call["blocked_by"]]
             plain = "" if call["error"] or call["tool"] in {
-                "load_skill", "lookup_attack_technique", "consult_judgment_experience"} else "不加条件"
+                "load_skill", "lookup_attack_technique", "consult_judgment_experience",
+                "interpret_telemetry_field"} else "不加条件"
             tone = ""
             if call["error"]:
                 result, tone = "报错，没拿到数据", " bad"
@@ -498,7 +504,7 @@ class _Page:
         steps = "".join(self.reviewed_step(step, reviewed[ref]) if ref in reviewed else self.plain_step(step)
                         for ref, step in self.steps.items()) or "<p class='muted'>没有留下可以梳理的步骤。</p>"
         timeline = f"<div class='card'><h2>一步一步看</h2><ol class='rv-steps'>{steps}</ol></div>"
-        body = top
+        body = top + self.advice_html
         if self.review:
             uncertain = "".join(f"<li>{self.text(item)}</li>" for item in self.review["uncertain"])
             body += (f"<div class='rv-grid'><div>{timeline}</div>{self.fixes()}</div>{self.aspects()}{self.peers()}"
@@ -513,12 +519,12 @@ class _Page:
         return f"<style>{_CSS}</style><div class='rv'>{body}</div><script>{script}</script>"
 
 
-def render_review(payload: dict[str, Any]) -> str:
+def render_review(payload: dict[str, Any], advice_html: str = "") -> str:
     return pages.shell("调查梳理", "eval", "<p style='margin:0 0 12px'><a href='/workbench/eval'>← 返回评测</a></p>"
-                       + _Page(payload).render(), sub="哪一步走偏了，漏了什么，该改哪里")
+                       + _Page(payload, advice_html).render(), sub="哪一步走偏了，漏了什么，该改哪里")
 
 
-def render_run_review(payload: dict[str, Any]) -> str:
+def render_run_review(payload: dict[str, Any], advice_html: str = "") -> str:
     """运行页“调查梳理”标签页的内容。"""
 
-    return _Page(payload).render(embedded=True)
+    return _Page(payload, advice_html).render(embedded=True)

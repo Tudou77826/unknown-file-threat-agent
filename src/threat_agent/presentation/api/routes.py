@@ -15,7 +15,7 @@ import logging
 import time
 from urllib.parse import quote
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from fastapi import FastAPI, Header, HTTPException, Query
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
@@ -31,6 +31,7 @@ from ..projection.case_projector import case_read_payload
 from ..read_model.store import CaseReadStore
 from ..read_model.demo_store import DemoComparisonStore
 from . import pages
+from .knowledge_advice_page import render_advice, render_gaps
 from .review_page import render_review, render_run_review
 from .run_trace import project_run_trace
 from .conversation import project_conversation, render_conversation, render_conversation_content
@@ -143,6 +144,18 @@ class TrajectoryReviewPort(Protocol):
     def job(self, source: str) -> dict[str, Any]: ...
 
 
+class KnowledgeAdvicePort(Protocol):
+    def view(self, source: str) -> dict[str, Any]: ...
+
+    def overview(self) -> dict[str, Any]: ...
+
+    def start(self, source: str) -> dict[str, str]: ...
+
+    def job(self, source: str) -> dict[str, str]: ...
+
+    def decide(self, topic_id: str, status: str) -> None: ...
+
+
 def create_app(
     store: CaseReadStore,
     demo_store: DemoComparisonStore | None = None,
@@ -158,6 +171,7 @@ def create_app(
     skills_overview: dict | None = None,
     eval_service: EvalServicePort | None = None,
     review_service: TrajectoryReviewPort | None = None,
+    advice_service: KnowledgeAdvicePort | None = None,
 ) -> FastAPI:
     app = FastAPI(title="Unknown File Threat Agent", version="2.0")
 
@@ -582,7 +596,8 @@ def create_app(
         if source.startswith("run:"):
             return RedirectResponse(f"/workbench/runs/{quote(source[4:], safe='')}")
         try:
-            return render_review(_reviews().view(source))
+            view = _reviews().view(source)
+            return render_review(view, _advice_html(view))
         except KeyError as error:
             raise HTTPException(status_code=404, detail="没有这次调查") from error
 
@@ -598,6 +613,39 @@ def create_app(
     @app.get("/api/trajectory-review/job")
     def review_job(source: str) -> dict[str, Any]:
         return _reviews().job(source)
+
+    # ------------------------------------------------------------- 知识缺口
+
+    def _advice() -> KnowledgeAdvicePort:
+        if advice_service is None:
+            raise HTTPException(status_code=503, detail="知识缺口分析没有启用")
+        return advice_service
+
+    def _advice_html(review: dict[str, Any]) -> str:
+        if advice_service is None:
+            return ""
+        return render_advice(advice_service.view(review["source"]), review["facts"])
+
+    @app.post("/api/knowledge-advice", status_code=202)
+    def start_knowledge_advice(source: str) -> dict[str, str]:
+        try:
+            return _advice().start(source)
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail="没有这次调查") from error
+        except RuntimeError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+
+    @app.get("/api/knowledge-advice/job")
+    def knowledge_advice_job(source: str) -> dict[str, str]:
+        return _advice().job(source)
+
+    @app.post("/api/knowledge-advice/topics/{topic_id}")
+    def decide_knowledge_topic(topic_id: str, status: Literal["open", "done", "dropped"]) -> dict[str, str]:
+        try:
+            _advice().decide(topic_id, status)
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail="没有这条建议") from error
+        return {"status": status}
 
     # ------------------------------------------------------------- debug
 
@@ -929,6 +977,7 @@ def create_app(
     def knowledge_page() -> str:
         if knowledge_overview is None or demo_run_service is None:
             raise HTTPException(status_code=503, detail="Knowledge surface is not configured")
+        gaps_html, gaps_open = render_gaps(advice_service.overview()) if advice_service is not None else ("", 0)
         return pages.render_knowledge(
             knowledge_overview.get("adapter") or "null",
             knowledge_overview.get("profile"),
@@ -936,6 +985,7 @@ def create_app(
             # Same enriched payload the JSON endpoint serves: one translation
             # gate, so the page can never disagree with the API.
             knowledge_view()["stats"],
+            gaps_html=gaps_html, gaps_open=gaps_open,
         )
 
     @app.get("/workbench/skills", response_class=HTMLResponse)
@@ -1092,7 +1142,8 @@ def create_app(
         review_html = ""
         if review_service is not None and status in {"completed", "failed"}:
             try:
-                review_html = render_run_review(review_service.view(f"run:{run_id}"))
+                review = review_service.view(f"run:{run_id}")
+                review_html = render_run_review(review, _advice_html(review))
             except Exception:  # 梳理只是附加信息，算不出来不能影响看调查本身
                 logger.exception("无法对照调查步骤：%s", run_id)
         knowledge_html = "".join(
@@ -1514,9 +1565,9 @@ def create_app(
                 "✕ 调查失败 · <span class='mono'>" + html.escape(run.error_type or "")
                 + "</span><span class='muted' style='color:inherit;font-weight:400'>"
                 + html.escape(error_message[:120]) + "</span>"
-                + "<button class='btn small' style='margin-left:auto' onclick='"
-                + "fetch(\'/api/runs/" + html.escape(run_id) + "/replay\',{method:\'POST\'})"
-                + ".then(r=>r.json()).then(b=>{location.href=\'/workbench/runs/\'+b.run_id})'"
+                + "<button class='btn small' style='margin-left:auto' onclick=\""
+                + "fetch('/api/runs/" + html.escape(run_id) + "/replay',{method:'POST'})"
+                + ".then(r=>r.json()).then(b=>{location.href='/workbench/runs/'+b.run_id})\""
                 + ">重新调查</button></div>"
                 + ("".join(
                     "<details style='margin-top:6px'><summary class='mono' style='cursor:pointer'>"

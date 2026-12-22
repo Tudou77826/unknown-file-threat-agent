@@ -24,7 +24,7 @@ from ...contracts import (
     KnowledgeConsultationResult,
 )
 from ...contracts.investigation_tools import InvestigationToolLedger
-from ..application.knowledge_baseline import record_consultation
+from ..application.knowledge_baseline import consultation_query, record_consultation
 
 
 def _invoke(
@@ -44,6 +44,8 @@ def _invoke(
             "node": "execute",
             "tool_name": entry,
             "entry": entry,
+            # 当时拿什么去查的：查不到或查偏了，要靠它判断是缺知识还是查法不对
+            "query": consultation_query(request),
             "status": result.status,
             "consultation_id": result.consultation_id,
             "query_id": result.query_id,

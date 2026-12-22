@@ -11,7 +11,7 @@ import re
 from typing import Any, Iterable
 
 from .models import (
-    CallFact, PeerRun, RecordFact, ReviewFinding, SharedIdentity, StepFact, TrajectoryFacts,
+    CallFact, KnowledgeGiven, KnowledgeUse, PeerRun, RecordFact, ReviewFinding, SharedIdentity, StepFact, TrajectoryFacts,
 )
 from .records import StoredRecord, describe, process_names
 
@@ -33,10 +33,11 @@ TOOL_LABELS = {
     "search_entities": "搜索实体", "explore_entity": "展开实体",
     "get_raw_records": "读原始记录", "calculate_activity_metrics": "做统计",
     "lookup_attack_technique": "查攻击技术库", "consult_judgment_experience": "查研判经验",
-    "load_skill": "读调查技能",
+    "interpret_telemetry_field": "查字段说明", "load_skill": "读调查技能",
 }
 # 只读资料，本来就不返回活动记录
-READING_TOOLS = {"load_skill", "lookup_attack_technique", "consult_judgment_experience"}
+READING_TOOLS = {"load_skill", "lookup_attack_technique", "consult_judgment_experience",
+                 "interpret_telemetry_field"}
 TYPE_TOOLS = {
     "process": "query_process_activities", "network": "query_network_activities",
     "socket": "query_socket_activities", "file": "query_file_activities",
@@ -266,6 +267,8 @@ class _Builder:
         self.pending_events: list[int] = []
         self.versions: list[list[str]] = []
         self.any_model_words = False
+        self.knowledge: list[KnowledgeUse] = []
+        self.open_questions: list[str] = []
 
     def readable(self, conditions: list[str]) -> list[str]:
         for short, path in self.paths.items():
@@ -315,6 +318,8 @@ class _Builder:
     def reading(self, event: int, details: dict[str, Any]) -> None:
         """读调查技能、查知识库：不返回活动记录，只记下读了什么。"""
 
+        if details["tool_name"] != "load_skill":
+            self.given(details, self.next_ref)
         name = str(details["tool_name"])
         asked = details.get("skill_name") or details.get("query") or (details.get("arguments") or {}).get("query")
         titles = [str(item["title"]) for item in details.get("items") or []
@@ -323,6 +328,12 @@ class _Builder:
             event=event, tool=name, title=TOOL_LABELS.get(name, name), conditions=[str(asked)] if asked else [],
             entities=list(dict.fromkeys(titles))[:20]))
         self.pending_events.append(event)
+
+    def given(self, details: dict[str, Any], step: str | None = None) -> None:
+        self.knowledge.append(KnowledgeUse(step=step, query=str(details.get("query") or ""), items=[
+            KnowledgeGiven(knowledge_id=str(item["knowledge_id"]), title=str(item.get("title") or ""),
+                           category=str(item.get("source_category") or ""))
+            for item in details.get("items") or [] if isinstance(item, dict) and item.get("knowledge_id")]))
 
     def tool_error(self, event: int, details: dict[str, Any]) -> None:
         message = str(details.get("error_message") or details.get("error_type") or "调用失败")
@@ -347,6 +358,7 @@ class _Builder:
 
     def report(self, event: int, output: dict[str, Any]) -> None:
         self.versions.append(_report_texts(output))
+        self.open_questions = [str(item) for item in output.get("unresolved_questions") or []]
         version = len(self.versions)
         self.add_step(
             kind="report", title="写报告" if version == 1 else f"按审核意见改第 {version - 1} 次",
@@ -511,6 +523,8 @@ def build_facts(
             builder.tool(event, details)
         elif kind in {"skill", "knowledge"} and details.get("tool_name"):
             builder.reading(event, details)
+        elif kind == "knowledge" and details.get("entry") == "baseline":
+            builder.given(details)
         elif kind == "tool_error":
             builder.tool_error(event, details)
         elif kind == "round":
@@ -552,6 +566,7 @@ def build_facts(
         run_name=run_name, case_name=case_name, scenario=scenario, target_path=target_path,
         recorded_at=recorded_at, verdict=verdict, publication=publication, expected=expected,
         expected_basis=expected_basis, correct=correct, steps=builder.steps, records=record_facts,
-        peers=peer_facts, shared=builder.shared_identities({fact.ref for fact in record_facts}), database_available=available, thoughts_recorded=builder.any_model_words,
+        peers=peer_facts, knowledge=builder.knowledge, open_questions=builder.open_questions,
+        shared=builder.shared_identities({fact.ref for fact in record_facts}), database_available=available, thoughts_recorded=builder.any_model_words,
         notes=notes,
     )

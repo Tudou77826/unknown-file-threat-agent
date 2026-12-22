@@ -91,6 +91,21 @@ class PeerRun(StrictModel):
     extra: list[str] = Field(default_factory=list)
 
 
+class KnowledgeGiven(StrictModel):
+    knowledge_id: str
+    title: str
+    category: str = ""
+
+
+class KnowledgeUse(StrictModel):
+    """一次知识检索：什么时候、为了什么、拿到哪几条。"""
+
+    # 调查途中查的写所在步骤；写报告前自动给的为 None
+    step: str | None = None
+    query: str = ""
+    items: list[KnowledgeGiven] = Field(default_factory=list)
+
+
 class TrajectoryFacts(StrictModel):
     run_name: str
     case_name: str
@@ -106,6 +121,9 @@ class TrajectoryFacts(StrictModel):
     records: list[RecordFact] = Field(default_factory=list)
     peers: list[PeerRun] = Field(default_factory=list)
     shared: list[SharedIdentity] = Field(default_factory=list)
+    knowledge: list[KnowledgeUse] = Field(default_factory=list)
+    # 最后一版报告自己承认没弄清的事
+    open_questions: list[str] = Field(default_factory=list)
     # 没有可对照的数据库时为 False，页面不得显示“漏了什么”
     database_available: bool = True
     thoughts_recorded: bool = True

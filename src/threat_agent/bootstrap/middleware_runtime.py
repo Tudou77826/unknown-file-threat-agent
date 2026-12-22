@@ -51,7 +51,9 @@ from ..case_management import SingleHostBoundaryPolicy
 from ..contracts import InvestigationToolLedger, ToolRuntimeContext
 from ..judgment.adapters.knowledge_tools import knowledge_scenario_tools
 from ..judgment.application.investigation_prompt import planner_system_prompt
-from ..judgment.application.knowledge_baseline import run_knowledge_baseline
+from ..judgment.application.knowledge_baseline import (
+    build_baseline_consultation, consultation_query, run_knowledge_baseline,
+)
 from ..judgment.application.memory_store import MemoryStore
 from ..judgment.application.report_pipeline import publish_investigation_report
 from ..judgment.domain.models import InvestigationState
@@ -753,6 +755,8 @@ class MiddlewareJudgmentRunner:
             "status": baseline_record.status,
             "consultation_id": baseline_record.consultation_id,
             "query_id": baseline_record.query_id,
+            "query": ("" if baseline_record.status == "error"
+                      else consultation_query(build_baseline_consultation(state))),
             "guidance_items": len(guidance),
             # 命中条目清单（标识+标题，不含正文）：与按需工具的事件明细同构，
             # 运行页知识面板据此展示；正文留在模型上下文与账本 item_refs。
