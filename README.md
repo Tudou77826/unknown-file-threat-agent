@@ -142,6 +142,18 @@ uv run python attack_lab/capture_live_server.py --opscopilot "opscopilot.exe 路
 uv run threat-agent-demo --database outputs/demo-reference.sqlite --output outputs/demo-comparison.json
 ~~~
 
+## 通用题：换了数据源也能考
+
+`evalset/` 里有 20 组 47 题，只写“机器上发生了什么”，不出现日志格式、表名和工具名。
+怎么用、内网怎么接、怎么加题，见 [evalset/README.md](evalset/README.md)。
+
+~~~bash
+python -m threat_agent.bootstrap.eval_cli --suite portable --paper --name paper-1   # 笔试：考判断力，约 1 分钟
+python -m threat_agent.bootstrap.eval_cli --suite portable --name live-1 --workers 8 # 上机：考完整流程
+~~~
+
+结果在工作台“评测”页看，也在 `outputs/eval/<名称>/report.md`。
+
 ## 评测内核
 
 `src/threat_agent/agent_eval/` 是可独立抽包的评测调度内核（与业务解耦，架构测试锁定）：
@@ -167,6 +179,7 @@ src/threat_agent/
 ├── judgment/           调查工具、报告接地与研判领域模型
 ├── agent_middleware/   可独立抽包的边界、预算与上下文治理中间件
 ├── agent_eval/         可独立抽包的评测调度内核（Feature 16）
+├── evalset/            通用题的读取、转成文字和打分，不依赖其他模块
 ├── response_advisory/  独立的处置建议图
 ├── knowledge/          供应方无关 RAG 端口：ATT&CK 文件语料 / 参考语料 / Null / 路由组合器
 ├── observability/      Langfuse 旁路 sink

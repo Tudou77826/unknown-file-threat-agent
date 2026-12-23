@@ -1,0 +1,17 @@
+# 每道题都会混进去的日常记录。攻击案和正常案完全一样，所以不能靠“多了什么杂事”来猜答案。
+facts:
+  - {at: -26h, login: ops-zhao, from: 10.20.4.5, how: 公钥, result: success}
+  - {at: -26h, run: 'df -h', as: ops-zhao}
+  - {at: -25h, run: 'journalctl -u chronyd --since today', as: ops-zhao}
+  - {at: -11h, run: '/usr/sbin/logrotate /etc/logrotate.conf', as: root, id: bg_rotate}
+  - {at: -11h, file: /var/log/messages-20261117, did: rename, from: /var/log/messages, by: bg_rotate}
+  - {at: -6h, run: '/usr/lib64/sa/sa1 1 1', as: root}
+  - {at: -5h, run: '/usr/bin/dnf makecache --timer', as: root}
+  - {at: -4h, login: ops-zhao, from: 10.20.4.5, how: 公钥, result: success}
+  - {at: -4h, run: 'systemctl status sshd', as: ops-zhao}
+  - {at: -4h, run: 'free -m', as: ops-zhao}
+  - {at: -3h, run: '/usr/sbin/chronyd -q', as: chrony}
+  - {at: -2h, run: '/usr/lib64/sa/sa1 1 1', as: root}
+  - {at: -90m, run: '/usr/bin/python3 /opt/inventory/collect.py --hardware', as: root, id: bg_inventory}
+  - {at: -90m, file: /var/lib/inventory/hardware.json, did: write, by: bg_inventory}
+  - {at: -50m, run: '/usr/bin/run-parts /etc/cron.hourly', as: root}

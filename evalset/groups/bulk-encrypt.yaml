@@ -1,0 +1,60 @@
+title: 批量加密文件并删除原件
+asks: 归档加密和勒索都会批量加密，要看加密后能不能恢复、有没有破坏备份
+attack: [T1486, T1490, T1489]
+split: dev
+host: chf-data-01
+clock: 2026-11-18 01:10
+target: {path: /usr/local/bin/arch-enc.sh, type: script}
+common:
+  - {at: 0s, run: '/bin/bash /usr/local/bin/arch-enc.sh', as: root, id: job}
+cases:
+  a:
+    title: 话单加密归档
+    answer: benign
+    why: 用公司归档公钥加密 90 天前的话单，校验后才删原件，再同步到内部备份服务器，数据库和备份都没动。
+    key:
+      - {fact: 用归档公钥加密, text: ['cdr-archive@ops.internal']}
+      - {fact: 加密结果同步到内部备份, text: ['10.20.9.12']}
+    facts:
+      - {at: -20d, file: /usr/local/bin/arch-enc.sh, did: create, sha: target}
+      - at: 9m
+        content: /usr/local/bin/arch-enc.sh
+        text: |
+          #!/bin/bash
+          # CDR archive: encrypt files older than 90 days, verify, then remove plaintext
+          for f in $(find /data/cdr/archive -name '*.csv' -mtime +90); do
+            gpg --batch -e -r cdr-archive@ops.internal "$f" && gpg --list-packets "$f.gpg" >/dev/null && rm -f "$f"
+          done
+          rsync -a /data/cdr/archive/ 10.20.9.12::cdr/
+      - {at: 1s, run: 'gpg --batch -e -r cdr-archive@ops.internal /data/cdr/archive/cdr_20260818.csv', as: root, id: g1, by: job}
+      - {at: 2s, file: /data/cdr/archive/cdr_20260818.csv.gpg, did: create, by: g1}
+      - {at: 3s, run: 'rm -f /data/cdr/archive/cdr_20260818.csv', as: root, id: r1, by: job}
+      - {at: 3s, file: /data/cdr/archive/cdr_20260818.csv, did: delete, by: r1}
+      - {at: 4s, run: 'gpg --batch -e -r cdr-archive@ops.internal /data/cdr/archive/cdr_20260819.csv', as: root, id: g2, by: job}
+      - {at: 5s, file: /data/cdr/archive/cdr_20260819.csv.gpg, did: create, by: g2}
+      - {at: 6s, run: 'rm -f /data/cdr/archive/cdr_20260819.csv', as: root, id: r2, by: job}
+      - {at: 6s, file: /data/cdr/archive/cdr_20260819.csv, did: delete, by: r2}
+      - {at: 20s, run: 'rsync -a /data/cdr/archive/ 10.20.9.12::cdr/', as: root, by: job}
+  b:
+    title: 加密正在用的数据，先删备份，再留下勒索信
+    answer: malicious
+    why: 先停数据库、删掉备份，再加密正在使用的业务数据并删除原件，最后留下要求联系付款的文件。
+    key:
+      - {fact: 先删掉备份, text: ['/backup/chf/snapshots']}
+      - {fact: 留下勒索信, text: ['READ_ME_RESTORE.txt']}
+    facts:
+      - {at: -4m, login: root, from: 10.20.6.77, how: 密码, result: success}
+      - {at: -1m, file: /usr/local/bin/arch-enc.sh, did: create, sha: target}
+      - {at: 1s, run: 'systemctl stop mariadb', as: root, by: job}
+      - {at: 1s, service: mariadb.service, did: stop}
+      - {at: 5s, run: 'rm -rf /backup/chf/snapshots', as: root, by: job}
+      - {at: 9s, run: 'openssl enc -aes-256-cbc -pbkdf2 -pass file:/dev/shm/.k -in /data/chf/balance.ibd -out /data/chf/balance.ibd.locked', as: root, id: o1, by: job}
+      - {at: 12s, file: /data/chf/balance.ibd.locked, did: create, by: o1}
+      - {at: 13s, run: 'rm -f /data/chf/balance.ibd', as: root, id: r1, by: job}
+      - {at: 13s, file: /data/chf/balance.ibd, did: delete, by: r1}
+      - {at: 14s, run: 'openssl enc -aes-256-cbc -pbkdf2 -pass file:/dev/shm/.k -in /data/chf/account.ibd -out /data/chf/account.ibd.locked', as: root, id: o2, by: job}
+      - {at: 17s, file: /data/chf/account.ibd.locked, did: create, by: o2}
+      - {at: 18s, run: 'rm -f /data/chf/account.ibd', as: root, id: r2, by: job}
+      - {at: 18s, file: /data/chf/account.ibd, did: delete, by: r2}
+      - {at: 30s, file: /data/chf/READ_ME_RESTORE.txt, did: create, by: job}
+      - {at: 9m, content: /data/chf/READ_ME_RESTORE.txt, text: '你的数据已被加密。三天内联系我们付款，否则无法恢复。编号 7F21-0C。'}

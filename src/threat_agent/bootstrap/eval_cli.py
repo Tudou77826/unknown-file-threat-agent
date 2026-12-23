@@ -4,6 +4,8 @@
     python -m threat_agent.bootstrap.eval_cli --name baseline        # 全套件
     python -m threat_agent.bootstrap.eval_cli --smoke                # 单案例冒烟
     python -m threat_agent.bootstrap.eval_cli --score-only --name baseline  # 只重打分
+    python -m threat_agent.bootstrap.eval_cli --suite portable --paper --name p1  # 通用题，笔试
+    python -m threat_agent.bootstrap.eval_cli --suite portable --name m1          # 通用题，上机
 """
 
 from __future__ import annotations
@@ -24,7 +26,11 @@ from ..bootstrap.eval_tasks import (
     build_eval_cases,
     build_validation_cases,
 )
+from ..bootstrap.evalset_tasks import (
+    PaperTask, PortableLiveTask, build_portable_cases, portable_scorers, summarize_portable,
+)
 from ..bootstrap.settings import AppSettings
+from ..evalset import render_summary
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
@@ -64,8 +70,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--rpm", type=int, default=60, help="0=不限")
     parser.add_argument("--fresh", action="store_true")
     parser.add_argument("--smoke", action="store_true", help="只跑 1 个代表案例（L3 恶意）")
-    parser.add_argument("--suite", choices=["demo", "validation"], default="demo",
-                        help="demo=数据完整度轴（L0-L3）；validation=F19 技术覆盖轴（ATT&CK 剧本）")
+    parser.add_argument("--suite", choices=["demo", "validation", "portable"], default="demo",
+                        help="demo=数据完整度轴（L0-L3）；validation=F19 技术覆盖轴（ATT&CK 剧本）；"
+                             "portable=与数据格式、工具无关的通用题（evalset/）")
+    portable = parser.add_argument_group("通用题（--suite portable）")
+    portable.add_argument("--paper", action="store_true", help="笔试：事实直接给模型看，不用工具，一题一次调用")
+    portable.add_argument("--strong", action="store_true", help="笔试时改用 REVIEW_MODEL_NAME，用来检查题目本身")
+    portable.add_argument("--split", choices=["dev", "holdout", "all"], default="dev",
+                          help="dev=平时调试；holdout=只在验收时跑")
+    portable.add_argument("--without", default="网络", help="拿不到的数据类别，逗号分隔；默认没有网络，写空表示都有")
+    portable.add_argument("--only", default="", help="只跑这些题或题组，逗号分隔")
+    portable.add_argument("--adapter", default=None, help="把题目写进你的数据源的函数，写成 模块:函数")
     parser.add_argument("--score-only", action="store_true", help="跳过执行，仅对已有 run 重打分")
     skill_group = parser.add_mutually_exclusive_group()
     skill_group.add_argument("--skills-dir", type=Path, default=None, help="指定调查技能目录（用于对照实验）")
@@ -90,7 +105,11 @@ def main(argv: list[str] | None = None) -> int:
     output_dir = PROJECT_ROOT / "outputs" / "eval" / args.name
     settings = AppSettings.load(cli_overrides={})
     validation_roots = None
-    if args.suite == "validation":
+    if args.suite == "portable":
+        cases = build_portable_cases(
+            split=args.split, only=[item for item in args.only.split(",") if item],
+            without=[item for item in args.without.split(",") if item])
+    elif args.suite == "validation":
         validation_roots = [PROJECT_ROOT / "validation_cases", PROJECT_ROOT / "validation_cases_staging"]
         cases = build_validation_cases(validation_roots)
     else:
@@ -108,16 +127,20 @@ def main(argv: list[str] | None = None) -> int:
             json.dumps([case.model_dump(mode="json") for case in cases], ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
-        task = SecAgentEvalTask(
-            settings=settings,
-            project_root=PROJECT_ROOT,
-            reference_dir=output_dir / "reference",
-            validation_roots=validation_roots,
-            skills_dir=resolved_skills_dir,
-        )
-        # 并发 worker 是多进程：线程锁挡不住并发导入。派发前同步建好参考库，
-        # 避免首案撞上"导入进行中"的半成品（Unknown data profile 竞态实证）。
-        task._reference_store()
+        if args.suite == "portable":
+            task = (PaperTask(settings=settings, skills_dir=resolved_skills_dir, strong=args.strong) if args.paper
+                    else PortableLiveTask(settings=settings, skills_dir=resolved_skills_dir, adapter=args.adapter))
+        else:
+            task = SecAgentEvalTask(
+                settings=settings,
+                project_root=PROJECT_ROOT,
+                reference_dir=output_dir / "reference",
+                validation_roots=validation_roots,
+                skills_dir=resolved_skills_dir,
+            )
+            # 并发 worker 是多进程：线程锁挡不住并发导入。派发前同步建好参考库，
+            # 避免首案撞上"导入进行中"的半成品（Unknown data profile 竞态实证）。
+            task._reference_store()
         limiter = RateLimiter(RateLimitConfig(rpm=args.rpm, tpm=0)) if args.rpm else None
 
         def _on_event(event: dict) -> None:
@@ -157,7 +180,8 @@ def main(argv: list[str] | None = None) -> int:
                 )
 
     case_by_id = _load_cases(output_dir, cases)
-    score_runner = ScoreRunner(default_scorers(output_dir))
+    portable_run = args.suite == "portable"
+    score_runner = ScoreRunner(portable_scorers(output_dir) if portable_run else default_scorers(output_dir))
     pairs = [
         (record, case_by_id[record.case_ref])
         for record in records
@@ -174,17 +198,22 @@ def main(argv: list[str] | None = None) -> int:
         "generated_at": __import__("datetime").datetime.now().isoformat(timespec="seconds"),
         "suite": args.suite,
         "smoke": args.smoke or (args.score_only and len(case_by_id) == 1),
-        "model": settings.judgment_model.model_name,
+        "model": (settings.review_model if portable_run and args.strong else settings.judgment_model).model_name,
         "candidate_id": args.candidate,
         "skills_dir": str(resolved_skills_dir) if resolved_skills_dir else None,
         "expectations_note": "预期判定版本随套件文件；如调整见 .sdd 对应记录",
     }
+    markdown = render_markdown(report, title=f"SecAgent Eval — {args.name}")
+    if portable_run:
+        paper = args.paper or any((output_dir / "runs").glob("*/artifacts/paper.json"))
+        report["meta"] |= {"mode": "paper" if paper else "live", "without": args.without}
+        report["portable"] = summarize_portable(pairs, output_dir)
+        markdown = f"# {'笔试' if paper else '上机'}结果 {args.name}\n\n{render_summary(report['portable'])}\n\n{markdown}"
+        print(render_summary(report["portable"]))
     (output_dir / "report.json").write_text(
         json.dumps(report, ensure_ascii=False, indent=2, default=str), encoding="utf-8"
     )
-    (output_dir / "report.md").write_text(
-        render_markdown(report, title=f"SecAgent Eval — {args.name}"), encoding="utf-8"
-    )
+    (output_dir / "report.md").write_text(markdown, encoding="utf-8")
     if evolution_store is not None and args.candidate:
         evolution_store.record_eval_run(
             args.candidate,

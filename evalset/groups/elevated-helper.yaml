@@ -1,0 +1,50 @@
+title: 普通用户能以 root 身份运行的小工具
+asks: 带提权标记的程序，要看它是什么、被谁怎么用
+attack: [T1548.001]
+split: dev
+host: pcf-node-02
+clock: 2026-11-18 09:30
+target: {path: /usr/local/bin/diagtool, type: elf}
+common:
+  - {at: 9m, attrs: /usr/local/bin/diagtool, owner: root, mode: '4755'}
+cases:
+  a:
+    title: 其实是 shell 的副本，被普通账号用来拿 root
+    answer: malicious
+    why: 这个“诊断工具”是把系统 shell 改名复制出来的，加上提权标记后，业务账号用它拿到 root 并读取密码文件。
+    key:
+      - {fact: 程序是系统 shell 的副本, text: ['/bin/bash']}
+      - {fact: 业务账号用它读了密码文件, text: ['/etc/shadow']}
+    facts:
+      - {at: 0s, run: 'sudo -i', as: appadm, euid: root, id: shell}
+      - {at: 10s, run: 'cp /bin/bash /usr/local/bin/diagtool', as: root, id: cp, by: shell}
+      - {at: 10s, file: /usr/local/bin/diagtool, did: create, by: cp, sha: target}
+      - {at: 15s, run: 'chmod 4755 /usr/local/bin/diagtool', as: root, by: shell}
+      - {at: 5m, run: '/usr/local/bin/diagtool -p', as: pcfapp, euid: root, id: dt}
+      - {at: 301s, run: 'cat /etc/shadow', as: pcfapp, euid: root, by: dt}
+  b:
+    title: 只看到装了一个带提权标记的程序
+    answer: unknown
+    why: 运维账号装了一个程序并加上提权标记，程序做什么、有没有人用、有没有登记都不知道。
+    trap: 没看到登记信息，既不能当成“已经批准”，也不能当成“没有批准”。
+    facts:
+      - {at: -3m, login: ops-li, from: 10.20.4.5, how: 公钥, result: success}
+      - {at: 0s, run: 'sudo -i', as: ops-li, euid: root, id: shell}
+      - {at: 10s, run: 'install -o root -m 4755 /home/ops-li/diagtool /usr/local/bin/diagtool', as: root, id: inst, by: shell}
+      - {at: 10s, file: /usr/local/bin/diagtool, did: create, by: inst, sha: target}
+  c:
+    title: 软件包自带的网络诊断工具
+    answer: benign
+    why: 随软件包安装并设置权限，说明里写明为了发探测包才需要提权且只接受两个子命令，监控账号也只这样用过。
+    key:
+      - {fact: 由包管理器安装, text: ['oam-diag']}
+      - {fact: 实际只用来探测连通性, text: ['icmp']}
+    facts:
+      - {at: 0s, run: 'sudo dnf install -y oam-diag', as: ops-li, euid: root, id: dnf}
+      - {at: 20s, file: /usr/local/bin/diagtool, did: create, by: dnf, sha: target}
+      - {at: 21s, run: '/bin/sh /var/tmp/rpm-tmp.Kq2 1', as: root, id: post, by: dnf}
+      - {at: 21s, run: 'chmod 4755 /usr/local/bin/diagtool', as: root, by: post}
+      - {at: 9m, package: oam-diag-1.3.0, of: /usr/local/bin/diagtool, signed: true}
+      - {at: 9m, content: /usr/share/doc/oam-diag/README, text: 'diagtool 需要提权才能发送探测包。只接受 icmp 和 arp 两个子命令，套接字打开后立即放弃 root 权限。'}
+      - {at: 5m, run: '/usr/local/bin/diagtool icmp 10.20.8.1', as: zabbix, euid: root}
+      - {at: 6m, run: '/usr/local/bin/diagtool icmp 10.20.8.1', as: zabbix, euid: root}

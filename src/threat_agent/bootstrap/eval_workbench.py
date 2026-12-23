@@ -13,8 +13,27 @@ import threading
 from typing import Any
 import uuid
 
+from ..evalset import PortableCase, tell
 
 _SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+def _portable_brief(summary: dict[str, Any] | None) -> dict[str, int] | None:
+    if not summary:
+        return None
+    known = [group["passed"] for group in summary["groups"] if group["passed"] is not None]
+    return {"correct": summary["counts"]["correct"], "total": summary["total"],
+            "groups_passed": sum(known), "groups": len(known)}
+
+
+def _papers(target: Path) -> dict[str, str]:
+    """通用题的原题文字，从这次考试存下的题目重新写出来。"""
+
+    try:
+        cases = json.loads((target / "cases.json").read_text(encoding="utf-8"))
+        return {case["case_id"]: tell(PortableCase.model_validate(case["task_input"])) for case in cases}
+    except (OSError, ValueError, KeyError):
+        return {}
 
 
 class EvalOverviewService:
@@ -32,9 +51,12 @@ class EvalOverviewService:
         suite: str = "demo",
         smoke: bool = False,
         epochs: int = 1,
+        paper: bool = False,
     ) -> dict[str, Any]:
-        if suite not in {"demo", "validation"}:
-            raise ValueError("suite must be 'demo' or 'validation'")
+        if suite not in {"demo", "validation", "portable"}:
+            raise ValueError("suite must be 'demo', 'validation' or 'portable'")
+        if paper and suite != "portable":
+            raise ValueError("只有通用题可以笔试")
         if not isinstance(epochs, int) or epochs < 1 or epochs > 5:
             raise ValueError("epochs must be between 1 and 5")
         clean_name = (name or "").strip()
@@ -72,6 +94,8 @@ class EvalOverviewService:
         ]
         if smoke:
             cmd.append("--smoke")
+        if paper:
+            cmd.append("--paper")
 
         def _worker() -> None:
             try:
@@ -208,6 +232,8 @@ class EvalOverviewService:
                     "avg_tool_calls": dims.get("tool_calls"),
                     "dimensions": enriched_dims,
                     "has_markdown": (child / "report.md").is_file(),
+                    "mode": meta.get("mode"),
+                    "portable": _portable_brief(data.get("portable")),
                 },
             ))
 
@@ -293,4 +319,6 @@ class EvalOverviewService:
             "dimensions": self._enrich_dimensions(report.get("dimensions") or {}, raw_cases, gt_by_id),
             "cases": enriched_cases,
             "markdown": markdown,
+            "portable": report.get("portable"),
+            "papers": _papers(target) if report.get("portable") else {},
         }

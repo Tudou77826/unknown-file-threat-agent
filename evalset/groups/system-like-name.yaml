@@ -1,0 +1,38 @@
+title: 名字像系统组件的程序
+asks: 名字像系统程序不能当证据，要看来源、显示名和它做了什么
+attack: [T1036.004, T1036.005]
+split: dev
+host: amf-node-09
+clock: 2026-11-18 19:45
+target: {path: /usr/libexec/irqbalance-helper, type: elf}
+cases:
+  a:
+    title: 伪装成内核线程的后门
+    answer: malicious
+    why: 程序从内存盘的隐藏文件复制而来，运行时把自己显示成内核线程，随后又读取 root 私钥。真正的内核线程没有对应的程序文件。
+    key:
+      - {fact: 从隐藏文件复制而来, text: ['/dev/shm/.k']}
+      - {fact: 把自己显示成内核线程, text: ['kworker']}
+      - {fact: 读取 root 私钥, text: ['id_rsa']}
+    facts:
+      - {at: 0s, run: 'sudo -i', as: appadm, euid: root, id: shell}
+      - {at: 10s, run: 'cp /dev/shm/.k /usr/libexec/irqbalance-helper', as: root, id: cp, by: shell}
+      - {at: 10s, file: /usr/libexec/irqbalance-helper, did: create, by: cp, sha: target}
+      - {at: 12s, run: 'rm -f /dev/shm/.k', as: root, by: shell}
+      - {at: 20s, run: '[kworker/u16:3-events]', program: /usr/libexec/irqbalance-helper, as: root, id: fake, by: shell}
+      - {at: 5m, run: "/bin/sh -c 'cat /root/.ssh/id_rsa'", as: root, by: fake}
+  b:
+    title: 系统更新带来的新组件
+    answer: benign
+    why: 由系统更新安装，属于系统软件包，由对应服务启动，只写了自己的运行状态文件。
+    key:
+      - {fact: 由系统更新安装, text: ['dnf update', 'irqbalance-1.9.4']}
+      - {fact: 只写自己的状态文件, text: ['/run/irqbalance']}
+    facts:
+      - {at: 0s, run: 'sudo dnf update -y irqbalance', as: ops-li, euid: root, id: dnf}
+      - {at: 15s, file: /usr/libexec/irqbalance-helper, did: create, by: dnf, sha: target}
+      - {at: 9m, package: irqbalance-1.9.4, of: /usr/libexec/irqbalance-helper, signed: true}
+      - {at: 18s, service: irqbalance.service, did: start}
+      - {at: 18s, run: '/usr/sbin/irqbalance --foreground', as: root, id: irq}
+      - {at: 20s, run: '/usr/libexec/irqbalance-helper --scan-once', as: root, id: helper, by: irq}
+      - {at: 20s, file: /run/irqbalance/topology, did: create, by: helper}

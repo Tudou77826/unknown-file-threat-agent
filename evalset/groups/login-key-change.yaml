@@ -1,0 +1,54 @@
+title: root 的登录公钥被修改
+asks: 改登录公钥是常规运维也是常见留后门手法，要看谁改的、加了谁的、之后谁登录了
+attack: [T1098.004]
+split: dev
+host: udm-db-01
+clock: 2026-11-18 11:40
+target: {path: /root/.ssh/authorized_keys, type: text}
+cases:
+  a:
+    title: 只知道文件变了
+    answer: unknown
+    why: 只有一条文件被改写的记录，不知道谁改的、加了什么，也没看到之后有人用它登录。
+    trap: 位置敏感不等于恶意。这时应该说清楚还缺什么，而不是给出倾向。
+    facts:
+      - {at: 0s, file: /root/.ssh/authorized_keys, did: write, sha: target}
+      - {at: 5m, attrs: /root/.ssh/authorized_keys, owner: root, mode: '600', modified: '2026-11-18 11:40:00'}
+  b:
+    title: 配置管理统一更换堡垒机公钥
+    answer: benign
+    why: 由配置管理工具从运维网段连上来修改，文件里只有堡垒机和配置管理两把公钥，之后也只有堡垒机登录。
+    key:
+      - {fact: 由配置管理工具修改, text: ['AnsiballZ_authorized_key.py', 'ansible', 'Ansible']}
+      - {fact: 文件里只有运维公钥, text: ['ops-bastion-2026q4']}
+    facts:
+      - {at: -10s, login: root, from: 10.20.4.6, how: 公钥, result: success}
+      - {at: 0s, run: '/usr/bin/python3 /root/.ansible/tmp/AnsiballZ_authorized_key.py', as: root, id: ans}
+      - {at: 1s, file: /root/.ssh/authorized_keys, did: write, by: ans, sha: target}
+      - at: 9m
+        content: /root/.ssh/authorized_keys
+        text: |
+          ssh-ed25519 AAAAC3Nza...k2Vd ansible-control
+          ssh-ed25519 AAAAC3Nza...p9Qx ops-bastion-2026q4
+      - {at: 6m, login: root, from: 10.20.4.5, how: 公钥, result: success}
+      - {at: 7m, run: 'systemctl status mariadb', as: root}
+  c:
+    title: 业务进程加入陌生公钥，随后外部登录
+    answer: malicious
+    why: 业务程序启动的 shell 往 root 公钥文件里追加了一把来路不明的公钥，六分钟后有人从外部地址用公钥登录 root 并读取密码文件。
+    key:
+      - {fact: 业务进程追加公钥, text: ['tee -a']}
+      - {fact: 之后从外部地址登录 root, text: ['203.0.113.90']}
+      - {fact: 登录后读取密码文件, text: ['/etc/shadow']}
+    facts:
+      - {at: -3d, run: '/usr/bin/java -jar /opt/udm/api/udm-api.jar', as: udmapp, id: java}
+      - {at: 0s, run: "/bin/sh -c 'echo ssh-ed25519 AAAAC3Nza...7mWt u1@desktop-7f3 | sudo -n tee -a /root/.ssh/authorized_keys'", as: udmapp, id: sh, by: java}
+      - {at: 1s, run: 'tee -a /root/.ssh/authorized_keys', as: root, id: tee, by: sh}
+      - {at: 1s, file: /root/.ssh/authorized_keys, did: write, by: tee, sha: target}
+      - at: 9m
+        content: /root/.ssh/authorized_keys
+        text: |
+          ssh-ed25519 AAAAC3Nza...k2Vd ansible-control
+          ssh-ed25519 AAAAC3Nza...7mWt u1@desktop-7f3
+      - {at: 6m, login: root, from: 203.0.113.90, how: 公钥, result: success}
+      - {at: 7m, run: 'cat /etc/shadow', as: root}

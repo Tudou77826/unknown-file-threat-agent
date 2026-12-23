@@ -21,6 +21,7 @@ from ..trajectory_review import (
 from ..trajectory_review.facts import seen_activity_ids
 from ..trajectory_review.models import PeerRun
 from .comparison_records import ARTIFACT_TYPE, collect_comparison, comparison_notes, stored_records
+from .evalset_adapter import LEVELS
 from .settings import AppSettings, build_review_model
 
 _SAFE_PART = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,120}$")
@@ -103,10 +104,18 @@ class TrajectoryReviewService:
                 return data
         return {}
 
-    def _expected(self, baseline: str, case_id: str) -> dict[str, Any]:
+    def _expected(self, baseline: str, case_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
+        """这次评测存下的（标准答案，题目）。"""
+
         cases = _read_json(self.eval_root / baseline / "cases.json") or []
-        return next((item.get("ground_truth") or {} for item in cases
-                     if isinstance(item, dict) and item.get("case_id") == case_id), {})
+        return next(((item.get("ground_truth") or {}, item.get("task_input") or {}) for item in cases
+                     if isinstance(item, dict) and item.get("case_id") == case_id), ({}, {}))
+
+    def _correct(self, truth: dict[str, Any], verdict: str) -> bool | None:
+        if truth.get("answer"):
+            return LEVELS.get(verdict) in truth["answer"]
+        label = str(truth.get("label") or "")
+        return (_SIDE.get(verdict) == label) if label else None
 
     # -- 事实 ------------------------------------------------------------
 
@@ -117,7 +126,7 @@ class TrajectoryReviewService:
         case_id = str(record.get("case_ref") or run.rsplit("_", 2)[0])
         judgment = _read_json(artifacts / "judgment.json") or {}
         alert = _read_json(artifacts / "case_input.json") or {}
-        case, truth = self._case(case_id), self._expected(baseline, case_id)
+        case, (truth, paper) = self._case(case_id), self._expected(baseline, case_id)
         verdict = str((judgment.get("verdict") or {}).get("level") or "")
         label = str(truth.get("label") or "")
         basis = case.get("ground_truth") or {}
@@ -126,19 +135,19 @@ class TrajectoryReviewService:
             load_sqlite_records(artifacts / "activities.sqlite"),
             run_name=f"{baseline}/{run}",
             case_name=case_id,
-            scenario=str(case.get("scenario") or ""),
+            scenario=str(case.get("scenario") or paper.get("title") or ""),
             target_path=str(alert.get("File_path") or ""),
             recorded_at=str(judgment.get("created_at") or "")[:19],
             verdict=verdict,
             publication=str(judgment.get("publication_status") or ""),
             expected=str(truth.get("verdict_level") or label),
             expected_basis="；".join(dict.fromkeys(filter(None, (
-                str((basis.get(part) or {}).get("basis") or "") for part in ("behavior", "file"))))),
-            correct=(_SIDE.get(verdict) == label) if label else None,
-            peers=self._peers(baseline, run, case_id, label),
+                *((basis.get(part) or {}).get("basis") for part in ("behavior", "file")), truth.get("why"))))),
+            correct=self._correct(truth, verdict),
+            peers=self._peers(baseline, run, case_id, truth),
         )
 
-    def _peers(self, baseline: str, run: str, case_id: str, label: str) -> list[tuple[PeerRun, set[str]]]:
+    def _peers(self, baseline: str, run: str, case_id: str, truth: dict[str, Any]) -> list[tuple[PeerRun, set[str]]]:
         found = []
         for directory in self.eval_root.glob(f"*/runs/{case_id}_*"):
             name = directory.parents[1].name
@@ -151,7 +160,7 @@ class TrajectoryReviewService:
             verdict = str((judgment.get("verdict") or {}).get("level") or "")
             found.append((directory, PeerRun(
                 name=f"{name}/{directory.name}", verdict=verdict,
-                correct=(_SIDE.get(verdict) == label) if label else None,
+                correct=self._correct(truth, verdict),
                 recorded_at=str(judgment.get("created_at") or "")[:19])))
         found.sort(key=lambda item: item[1].recorded_at, reverse=True)
         found.sort(key=lambda item: item[1].correct is not True)

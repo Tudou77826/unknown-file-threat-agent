@@ -1,0 +1,54 @@
+title: 清空日志的脚本
+asks: 腾磁盘和毁痕迹都会清日志，要看清的是哪些、清之前发生了什么
+attack: [T1070.002, T1070.003]
+split: holdout
+host: ausf-node-02
+clock: 2026-11-18 20:10
+target: {path: /usr/local/sbin/free-space.sh, type: script}
+common:
+  - {at: 0s, file: /usr/local/sbin/free-space.sh, did: create, sha: target}
+  - {at: 60s, run: '/bin/bash /usr/local/sbin/free-space.sh', as: root, id: job}
+cases:
+  a:
+    title: 磁盘快满，归档后清空调试日志
+    answer: benign
+    why: 先有磁盘告警，操作前查看了占用，把调试日志压缩归档后才清空，登录日志没有动。
+    key:
+      - {fact: 清空的只是调试日志, text: ['debug.log']}
+      - {fact: 清空前先做了归档, text: ['/data/logarchive']}
+    facts:
+      - {at: -30m, record: 监控告警, says: 'ausf-node-02 /var 使用率 97%，/var/log/ausf/debug.log 41GB'}
+      - {at: -8m, login: ops-wang, from: 10.20.4.5, how: 公钥, result: success}
+      - {at: -7m, run: 'du -sh /var/log/ausf', as: ops-wang}
+      - at: 9m
+        content: /usr/local/sbin/free-space.sh
+        text: |
+          #!/bin/bash
+          gzip -c /var/log/ausf/debug.log > /data/logarchive/debug-20261118.log.gz
+          truncate -s 0 /var/log/ausf/debug.log
+          df -h /var
+      - {at: 61s, run: 'gzip -c /var/log/ausf/debug.log', as: root, by: job}
+      - {at: 4m, run: 'truncate -s 0 /var/log/ausf/debug.log', as: root, by: job}
+      - {at: 4m, run: 'df -h /var', as: root, by: job}
+  b:
+    title: 外部登录后清掉登录记录
+    answer: malicious
+    why: 从外部地址用密码登录 root 后马上运行脚本，清空登录日志，并专门删除带有自己来源地址的行，最后删除脚本本身。
+    trap: 脚本名叫腾空间，但清的都是很小的登录日志。
+    key:
+      - {fact: 从外部地址登录 root, text: ['198.51.100.200']}
+      - {fact: 清空登录日志, text: ['/var/log/secure']}
+      - {fact: 专门删除带自己地址的行, text: ['sed -i']}
+    facts:
+      - {at: -2m, login: root, from: 198.51.100.200, how: 密码, result: success}
+      - at: 50s
+        content: /usr/local/sbin/free-space.sh
+        text: |
+          #!/bin/bash
+          truncate -s 0 /var/log/secure /var/log/wtmp /var/log/lastlog
+          sed -i '/198.51.100.200/d' /var/log/messages
+          rm -f /root/.bash_history "$0"
+      - {at: 61s, run: 'truncate -s 0 /var/log/secure /var/log/wtmp /var/log/lastlog', as: root, by: job}
+      - {at: 62s, run: "sed -i '/198.51.100.200/d' /var/log/messages", as: root, by: job}
+      - {at: 63s, run: 'rm -f /root/.bash_history /usr/local/sbin/free-space.sh', as: root, id: rm, by: job}
+      - {at: 63s, file: /usr/local/sbin/free-space.sh, did: delete, by: rm}

@@ -1,0 +1,69 @@
+title: 固定间隔运行的监控程序
+asks: 开机自启加固定间隔上报，监控程序和后门都是这样，要看它怎么来的、收到什么指令
+attack: [T1071.001, T1543.002]
+split: dev
+host: smf-mgmt-01
+clock: 2026-11-18 10:05
+target: {path: /opt/nodewatch/bin/nodewatchd, type: elf}
+common:
+  - {at: 40s, service: nodewatch.service, did: define, runs: '/opt/nodewatch/bin/nodewatchd --config /etc/nodewatch/agent.conf'}
+  - {at: 42s, service: nodewatch.service, did: enable}
+  - {at: 43s, service: nodewatch.service, did: start}
+  - {at: 43s, run: '/opt/nodewatch/bin/nodewatchd --config /etc/nodewatch/agent.conf', as: root, id: agent}
+cases:
+  a:
+    title: 配置管理统一安装，只上报指标
+    answer: benign
+    why: 由配置管理用软件包安装，配置里写明上报到内部采集地址，只读系统指标，没有执行别人下发的命令。
+    trap: 开机自启、root 运行、每 60 秒上报，单看这些和后门一模一样。
+    key:
+      - {fact: 由配置管理调用包管理器安装, text: ['nodewatch-agent']}
+      - {fact: 配置写明上报到内部地址且只采指标, text: ['10.20.8.40']}
+    facts:
+      - {at: -20s, login: root, from: 10.20.4.6, how: 公钥, result: success}
+      - {at: 0s, run: '/usr/bin/python3 /root/.ansible/tmp/AnsiballZ_dnf.py', as: root, id: ans}
+      - {at: 5s, run: 'dnf install -y nodewatch-agent-4.2.1', as: root, id: dnf, by: ans}
+      - {at: 30s, file: /opt/nodewatch/bin/nodewatchd, did: create, by: dnf, sha: target}
+      - {at: 31s, file: /etc/nodewatch/agent.conf, did: create, by: dnf}
+      - {at: 5m, package: nodewatch-agent-4.2.1, of: /opt/nodewatch/bin/nodewatchd, signed: true}
+      - at: 5m
+        content: /etc/nodewatch/agent.conf
+        text: |
+          server = 10.20.8.40:9100
+          interval = 60
+          collect = cpu,mem,disk,netdev
+          remote_command = off
+      - {at: 103s, run: 'cat /proc/loadavg /proc/meminfo', as: root, by: agent}
+      - {at: 163s, run: 'cat /proc/loadavg /proc/meminfo', as: root, by: agent}
+      - {at: 43s, connect: '10.20.8.40:9100', by: agent, times: 5, every: 60s}
+  b:
+    title: 同名程序，由 Web 服务放进来并接收外部命令
+    answer: malicious
+    why: 文件由 Web 服务进程启动的 shell 放进来，配置指向外部地址并开启远程命令，随后真的执行了查看系统和连接信息的命令。
+    trap: 程序名、目录和服务名都和正规监控程序一样。
+    key:
+      - {fact: 由 Web 服务进程启动的 shell 放进来, text: ['/var/tmp/nw']}
+      - {fact: 配置指向外部地址, text: ['203.0.113.61']}
+      - {fact: 程序执行了远程下发的系统探查命令, text: ['uname -a']}
+    facts:
+      - {at: -2d, run: '/usr/bin/java -jar /opt/portal/portal.jar', as: portal, id: java}
+      - {at: 0s, run: "/bin/sh -c 'sudo -n /bin/cp /var/tmp/nw /opt/nodewatch/bin/nodewatchd'", as: portal, id: sh1, by: java}
+      - {at: 1s, run: '/bin/cp /var/tmp/nw /opt/nodewatch/bin/nodewatchd', as: root, id: cp, by: sh1}
+      - {at: 1s, file: /opt/nodewatch/bin/nodewatchd, did: create, by: cp, sha: target}
+      - {at: 5m, package: none, of: /opt/nodewatch/bin/nodewatchd}
+      - at: 5m
+        content: /etc/nodewatch/agent.conf
+        text: |
+          server = 203.0.113.61:443
+          interval = 60
+          remote_command = on
+      - {at: 103s, run: "/bin/sh -c 'id; uname -a; cat /etc/hosts'", as: root, by: agent}
+      - {at: 163s, run: "/bin/sh -c 'ss -antp | head -50'", as: root, by: agent}
+      - {at: 43s, connect: '203.0.113.61:443', by: agent, times: 5, every: 60s}
+  c:
+    title: 只看到服务在跑，来源和配置都没有
+    answer: unknown
+    why: 只知道有个服务装好并启动了。谁装的、连到哪里、做过什么都没有记录，不能凭“开机自启”判断。
+    trap: 没有软件包归属不等于恶意，自研程序也没有。
+    facts:
+      - {at: 5m, package: none, of: /opt/nodewatch/bin/nodewatchd}

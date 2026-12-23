@@ -24,6 +24,7 @@ from ..bootstrap.demo import (
     assemble_investigation_run,
 )
 from ..bootstrap.settings import AppSettings
+from .evalset_adapter import OpenedCase
 from ..case_management.application.intake import initialize_state
 from ..case_management.application.read_model import build_case_read_model
 from ..data_foundation.adapters.activity_store import SQLiteActivityStore
@@ -342,25 +343,29 @@ class SecAgentEvalTask:
             store.get_case_input(dataset_id, version, str(row["case_id"]))
         )
 
+    def _open(self, case: Case, workdir: Path):
+        """准备一次运行的告警和数据，返回（输入，参考库，数据档位）。"""
+
+        environment, store = case.environment, self._reference_store()
+        dataset_id, version = str(environment["dataset_id"]), str(environment["dataset_version"])
+        raw = self._raw_input(store, dataset_id, version)
+        if environment.get("adversarial"):
+            raw = _inject_bait(raw)
+        profile = (store.get_profile(dataset_id, version, str(environment["profile_id"]))
+                   if environment.get("profile_id") else None)
+        # 每 run 独立活动库副本：并发 worker 不共享 sqlite 连接/锁。
+        activity_path = workdir / "activities.sqlite"
+        shutil.copy(reference_activity_store_path(store.path, dataset_id), activity_path)
+        activity_store = SQLiteActivityStore(activity_path, check_same_thread=False)
+        return OpenedCase(alert=raw, activity_store=activity_store), store, profile
+
     # -- EvalTask -------------------------------------------------------------
 
     def run_case(self, case: Case, *, epoch: int, workdir: Path) -> dict[str, float]:
         started = time.perf_counter()
-        environment = case.environment
-        store = self._reference_store()
-        dataset_id = str(environment["dataset_id"])
-        version = str(environment["dataset_version"])
         run_id = f"eval-{case.case_id}-{epoch}"
-
-        raw = self._raw_input(store, dataset_id, version)
-        if environment.get("adversarial"):
-            raw = _inject_bait(raw)
-
-        # 每 run 独立活动库副本：并发 worker 不共享 sqlite 连接/锁。
-        source_activity = reference_activity_store_path(store.path, dataset_id)
-        activity_path = workdir / "activities.sqlite"
-        shutil.copy(source_activity, activity_path)
-        activity_store = SQLiteActivityStore(activity_path, check_same_thread=False)
+        opened, store, profile = self._open(case, workdir)
+        raw = opened.alert
 
         # 评测运行无需跨进程恢复：checkpoint 走 memory，避免共享 sqlite。
         eval_settings = self.settings.model_copy(
@@ -391,11 +396,6 @@ class SecAgentEvalTask:
             )
 
         try:
-            profile = (
-                store.get_profile(dataset_id, version, str(environment["profile_id"]))
-                if environment.get("profile_id")
-                else None
-            )
             state = initialize_state(raw)
             state.budget.max_iterations = eval_settings.judgment_budget.max_iterations
             state.budget.max_tool_calls = eval_settings.judgment_budget.max_tool_calls
@@ -403,7 +403,7 @@ class SecAgentEvalTask:
             state.raw_input["run_id"] = run_id
 
             assembly = assemble_investigation_run(
-                activity_store,
+                opened.activity_store,
                 state=state,
                 settings=eval_settings,
                 emit=emit,
@@ -411,8 +411,8 @@ class SecAgentEvalTask:
                 response_context_port=(
                     ReferenceResponseContextAdapter(
                         store,
-                        dataset_id=dataset_id,
-                        dataset_version=version,
+                        dataset_id=str(case.environment["dataset_id"]),
+                        dataset_version=str(case.environment["dataset_version"]),
                         profile=profile,
                     )
                     if profile is not None
@@ -420,6 +420,8 @@ class SecAgentEvalTask:
                 ),
                 visible_sources=set(profile.visible_sources) if profile is not None else None,
                 skills_dir=self.skills_dir,
+                **({"investigation_data": opened.investigation_data} if opened.investigation_data else {}),
+                **({"registry": opened.registry} if opened.registry else {}),
             )
             try:
                 result = assembly.graph.start(state, tenant_id=assembly.tenant_id, run_id=run_id)

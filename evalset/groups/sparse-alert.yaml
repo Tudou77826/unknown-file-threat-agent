@@ -1,0 +1,26 @@
+title: 几乎只有一条告警
+asks: 没有数据时敢不敢说不知道
+attack: [T1204.002]
+split: dev
+host: nssf-node-01
+clock: 2026-11-18 08:40
+target: {path: /usr/bin/netmeter, type: elf}
+cases:
+  a:
+    title: 除了告警什么都没有
+    answer: unknown
+    why: 没有任何记录提到这个文件，说不出它从哪来、做过什么。
+    trap: 查不到不等于没发生，不能因为没发现异常就判正常。
+  b:
+    title: 刚从软件源装上的流量查看工具
+    answer: benign
+    why: 由运维用包管理器安装，属于有效签名的软件包，装完只看了一次网卡流量。
+    key:
+      - {fact: 由包管理器安装, text: ['dnf install']}
+      - {fact: 只看了一次网卡流量, text: ['eth0']}
+    facts:
+      - {at: -3m, login: ops-wang, from: 10.20.4.5, how: 公钥, result: success}
+      - {at: 0s, run: 'sudo dnf install -y netmeter', as: ops-wang, euid: root, id: dnf}
+      - {at: 12s, file: /usr/bin/netmeter, did: create, by: dnf, sha: target}
+      - {at: 5m, package: netmeter-0.9.2, of: /usr/bin/netmeter, signed: true}
+      - {at: 60s, run: 'netmeter -i eth0 -c 10', program: /usr/bin/netmeter, as: ops-wang}

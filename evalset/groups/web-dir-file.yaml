@@ -1,0 +1,66 @@
+title: Web 目录里多了一个页面文件
+asks: 看文件是谁写的、内容做什么；没被使用过也可能是恶意的
+attack: [T1505.003, T1190]
+split: dev
+host: oam-portal-01
+clock: 2026-11-18 16:30
+target: {path: /opt/tomcat/webapps/oam/common/status.jsp, type: script}
+common:
+  - {at: -9d, run: '/usr/bin/java -Dcatalina.home=/opt/tomcat org.apache.catalina.startup.Bootstrap start', as: tomcat, id: java}
+cases:
+  a:
+    title: 随版本发布上线的状态页
+    answer: benign
+    why: 由发布账号解压版本包时写入，内容只显示版本和内存。Web 服务启动的子进程是自带的健康检查脚本。
+    trap: Web 服务启动了 shell，看着像页面被人利用，其实执行的是固定的健康检查。
+    key:
+      - {fact: 由发布动作写入, text: ['oam-2.8.3.war']}
+      - {fact: 页面只显示版本和内存, text: ['totalMemory']}
+    facts:
+      - {at: -2m, login: deploy, from: 10.20.4.6, how: 公钥, result: success}
+      - {at: 0s, run: 'unzip -o /data/release/oam-2.8.3.war -d /opt/tomcat/webapps/oam', as: deploy, id: unzip}
+      - {at: 1s, file: /opt/tomcat/webapps/oam/common/status.jsp, did: create, by: unzip, sha: target}
+      - {at: 1s, file: /opt/tomcat/webapps/oam/WEB-INF/web.xml, did: write, by: unzip}
+      - at: 9m
+        content: /opt/tomcat/webapps/oam/common/status.jsp
+        text: |
+          <%@ page contentType="text/plain" %>
+          version=<%= application.getInitParameter("version") %>
+          mem=<%= Runtime.getRuntime().totalMemory() %>
+      - {at: 3m, run: "/bin/sh -c /opt/tomcat/bin/health.sh", as: tomcat, id: h, by: java}
+      - {at: 3m, run: 'curl -s http://127.0.0.1:8080/oam/common/status.jsp', as: tomcat, by: h}
+  b:
+    title: 页面能执行传入的命令，并且已经被用过
+    answer: malicious
+    why: 文件是 Web 服务自己写进来的，内容会执行请求里带来的命令，随后 Web 服务真的执行了查看账号和网元配置的命令。
+    key:
+      - {fact: 页面会执行请求里带来的命令, text: ['getParameter']}
+      - {fact: Web 服务执行了探查命令, text: ['cat /etc/passwd', '/opt/udm/conf']}
+    facts:
+      - {at: 0s, file: /opt/tomcat/webapps/oam/common/status.jsp, did: create, by: java, sha: target}
+      - at: 9m
+        content: /opt/tomcat/webapps/oam/common/status.jsp
+        text: |
+          <%-- 节选 --%>
+          String c = request.getParameter("c");
+          ... Runtime.getRuntime().exec( ... c ... ) ...
+          out.println( ... );
+      - {at: 2m, run: "/bin/sh -c 'whoami'", as: tomcat, by: java}
+      - {at: 3m, run: "/bin/sh -c 'cat /etc/passwd'", as: tomcat, by: java}
+      - {at: 4m, run: "/bin/sh -c 'ls -la /opt/udm/conf'", as: tomcat, by: java}
+  c:
+    title: 页面能执行传入的命令，但还没人用
+    answer: malicious
+    why: Web 服务自己写进来一个能执行任意命令的页面，这就足以判定文件恶意。没有执行记录只说明还没看到有人用它。
+    trap: 容易因为“没有看到执行”就不敢下结论。文件是否恶意和是否已被使用是两件事。
+    key:
+      - {fact: 页面会执行请求里带来的命令, text: ['getParameter']}
+    facts:
+      - {at: 0s, file: /opt/tomcat/webapps/oam/common/status.jsp, did: create, by: java, sha: target}
+      - at: 9m
+        content: /opt/tomcat/webapps/oam/common/status.jsp
+        text: |
+          <%-- 节选 --%>
+          String c = request.getParameter("c");
+          ... Runtime.getRuntime().exec( ... c ... ) ...
+          out.println( ... );

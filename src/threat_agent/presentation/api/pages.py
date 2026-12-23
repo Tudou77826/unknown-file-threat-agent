@@ -2012,7 +2012,12 @@ def render_eval_list(overview: dict) -> str:
     def esc(v):
         return _html.escape("" if v is None else str(v))
 
-    baselines = overview.get("baselines") or []
+    from .evalset_page import render_list
+
+    everything = overview.get("baselines") or []
+    portable_html = render_list([b for b in everything if b.get("portable")])
+    # 通用题按“判对几题、整组对几组”计分，与下面的六维图不是一套口径
+    baselines = [b for b in everything if not b.get("portable")]
 
     def _norm_suite(item: dict) -> str:
         raw = str(item.get("suite") or "").lower()
@@ -2137,6 +2142,8 @@ def render_eval_list(overview: dict) -> str:
             "<label>评测套件<select id='ev-f-suite'>"
             "<option value='demo'>核心场景回归（10 案，较快）</option>"
             "<option value='validation'>实战验证评测（31 案，全面）</option>"
+            "<option value='portable'>通用题·上机（34 题，走完整调查）</option>"
+            "<option value='portable-paper'>通用题·笔试（34 题，约 1 分钟）</option>"
             "</select></label>"
             "<label>运行范围<select id='ev-f-smoke'>"
             "<option value='1'>单案冒烟试跑（1 案，约 1~2 分钟）</option>"
@@ -2307,7 +2314,8 @@ def render_eval_list(overview: dict) -> str:
             "document.getElementById('ev-start-btn').addEventListener('click',async()=>{"
             "  const btn=document.getElementById('ev-start-btn');btn.disabled=true;btn.textContent='启动中…';"
             "  const payload={"
-            "    suite:document.getElementById('ev-f-suite').value,"
+            "    suite:document.getElementById('ev-f-suite').value.replace('-paper',''),"
+            "    paper:document.getElementById('ev-f-suite').value.endsWith('-paper'),"
             "    smoke:document.getElementById('ev-f-smoke').value==='1',"
             "    epochs:parseInt(document.getElementById('ev-f-epochs').value,10)||1,"
             "    name:document.getElementById('ev-f-name').value.trim()"
@@ -2334,9 +2342,10 @@ def render_eval_list(overview: dict) -> str:
         "<pre style='background:#fbfbfd;border:1px solid var(--line);border-radius:var(--r-sm);padding:10px;font:12px/1.6 Consolas,monospace;margin:0'>"
         "uv run python -m threat_agent.bootstrap.eval_cli --name baseline-v2 --suite demo\n"
         "uv run python -m threat_agent.bootstrap.eval_cli --name smoke-check --smoke\n"
+        "uv run python -m threat_agent.bootstrap.eval_cli --name paper-1 --suite portable --paper\n"
         "uv run python -m threat_agent.bootstrap.eval_cli --score-only --name baseline</pre></details>"
     )
-    return shell("评测基线", "eval", ev_css + method_html + content_html + cli_html, sub="评测体系 · 能力答卷与版本演进")
+    return shell("评测基线", "eval", ev_css + method_html + portable_html + content_html + cli_html, sub="评测体系 · 能力答卷与版本演进")
 
 
 def render_eval_detail(detail: dict) -> str:
@@ -2344,6 +2353,12 @@ def render_eval_detail(detail: dict) -> str:
         return _html.escape("" if v is None else str(v))
 
     name = str(detail.get("name") or "")
+    if detail.get("portable"):
+        from .evalset_page import render_result
+
+        back = "<div style='margin-bottom:12px'><a class='btn ghost small' href='/workbench/eval'>← 返回评测列表</a></div>"
+        return shell(f"通用题 · {name}", "eval", back + render_result(detail),
+                     sub=f"模型 {esc((detail.get('meta') or {}).get('model'))}")
     totals = detail.get("totals") or {}
     dims = detail.get("dimensions") or {}
     meta = detail.get("meta") or {}

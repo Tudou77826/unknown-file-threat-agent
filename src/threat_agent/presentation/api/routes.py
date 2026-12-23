@@ -576,6 +576,7 @@ def create_app(
                 suite=str(body.get("suite") or "demo"),
                 smoke=bool(body.get("smoke", False)),
                 epochs=int(body.get("epochs") or 1),
+                paper=bool(body.get("paper", False)),
             )
             return {"job": job}
         except ValueError as error:

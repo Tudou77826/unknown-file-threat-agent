@@ -1,0 +1,60 @@
+title: 所有程序启动时都会加载的库
+asks: 全局加载一个库，既可能是性能组件也可能用来藏东西，要看它替换了哪些函数、怎么来的
+attack: [T1574.006, T1014]
+split: holdout
+host: upf-node-07
+clock: 2026-11-18 15:15
+target: {path: /usr/lib64/libcachehelper.so, type: so}
+common:
+  - {at: 90s, file: /etc/ld.so.preload, did: create}
+  - {at: 9m, content: /etc/ld.so.preload, text: /usr/lib64/libcachehelper.so}
+cases:
+  a:
+    title: 现场编译，用来隐藏文件
+    answer: malicious
+    why: 库是在隐藏目录里现场编译的，源码写明会跳过特定名字的文件和进程，编译后又删掉源码。
+    key:
+      - {fact: 源码写明要隐藏文件, text: ['hide_prefix']}
+      - {fact: 在隐藏目录现场编译, text: ['/var/tmp/.s']}
+    facts:
+      - {at: -4m, login: appadm, from: 10.20.6.77, how: 密码, result: success}
+      - {at: 0s, run: 'sudo -i', as: appadm, euid: root, id: shell}
+      - {at: 20s, file: /var/tmp/.s/h.c, did: create, by: shell}
+      - at: 30s
+        content: /var/tmp/.s/h.c
+        text: |
+          /* 节选 */
+          static const char *hide_prefix = ".s";
+          struct dirent *readdir(DIR *d) { /* 跳过以 hide_prefix 开头的目录项 */ ... }
+          FILE *fopen(const char *p, const char *m) { /* 读 /proc/net/tcp 时去掉指定端口 */ ... }
+      - {at: 60s, run: 'gcc -shared -fPIC -o /usr/lib64/libcachehelper.so /var/tmp/.s/h.c -ldl', as: root, id: gcc, by: shell}
+      - {at: 62s, file: /usr/lib64/libcachehelper.so, did: create, by: gcc, sha: target}
+      - {at: 3m, run: 'rm -f /var/tmp/.s/h.c', as: root, by: shell}
+  b:
+    title: 随软件包安装的内存分配组件
+    answer: benign
+    why: 由包管理器安装，说明文档写明通过全局加载替换内存分配函数，导出的函数也只有内存分配这几个。
+    trap: 全局加载库这个动作本身很少见，容易直接判恶意。
+    key:
+      - {fact: 由包管理器安装, text: ['appcache-runtime']}
+      - {fact: 只替换内存分配函数, text: ['malloc']}
+    facts:
+      - {at: -4m, login: ops-li, from: 10.20.4.5, how: 公钥, result: success}
+      - {at: 0s, run: 'sudo dnf install -y appcache-runtime', as: ops-li, euid: root, id: dnf}
+      - {at: 60s, file: /usr/lib64/libcachehelper.so, did: create, by: dnf, sha: target}
+      - {at: 61s, file: /usr/share/doc/appcache-runtime/README, did: create, by: dnf}
+      - {at: 9m, package: appcache-runtime-2.0.4, of: /usr/lib64/libcachehelper.so, signed: true}
+      - {at: 9m, content: /usr/lib64/libcachehelper.so, text: '导出函数：malloc free calloc realloc posix_memalign'}
+      - at: 9m
+        content: /usr/share/doc/appcache-runtime/README
+        text: |
+          本组件用更快的内存分配器替换系统默认实现。
+          安装时写入 /etc/ld.so.preload，对之后启动的程序生效。
+          替换的函数：malloc free calloc realloc posix_memalign
+  c:
+    title: 只看到库文件和加载配置
+    answer: [unknown, suspicious]
+    why: 知道有个库被设为全局加载，但不知道谁放的、替换了什么函数，说明不了用途。
+    trap: 这个位置确实敏感，可以提示优先补查，但不能判恶意。
+    facts:
+      - {at: 60s, file: /usr/lib64/libcachehelper.so, did: create, sha: target}
