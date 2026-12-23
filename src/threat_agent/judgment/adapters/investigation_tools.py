@@ -44,6 +44,7 @@ from ...contracts import (
     ToolRuntimeContext,
 )
 from ...contracts.situational_awareness import AlertClueQueryResult, AlertQuery, SearchAlertsInput
+from ...contracts.activity_query import matches_text_filters
 from ...contracts.extension_tools import ToolObservation
 from ...data_foundation import (
     DataAccessError, DataQueryFailed, EntityTimelineQuery, InvestigationDataPort, UnsupportedDataQuery,
@@ -360,7 +361,21 @@ class InvestigationToolGateway:
             },
         )
         result = getattr(self.data, f"query_{activity_type}")(query)
-        return self._exclude_assessments(result)
+        return self._exclude_assessments(self._keep_requested(result, query))
+
+    @staticmethod
+    def _keep_requested(result, query):
+        """按路径和关键词再筛一遍：早先写好的数据适配包不认识这两个条件，会把没筛过的记录交回来。"""
+
+        kept = [item for item in result.activities if matches_text_filters(item, query)]
+        if len(kept) == len(result.activities):
+            return result
+        ids = {item.activity_id for item in kept}
+        return result.model_copy(update={
+            "activities": kept,
+            "evidence_references": [item for item in result.evidence_references if item.activity_ref in ids],
+            "execution_boundary": result.execution_boundary.model_copy(update={"returned_count": len(kept)}),
+        })
 
     @staticmethod
     def _exclude_assessments(result):

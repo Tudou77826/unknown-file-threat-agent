@@ -28,6 +28,7 @@ same ``MemoryStore`` and is registered alongside the gateway tools.
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 import hashlib
 import json
 from pathlib import Path
@@ -455,10 +456,24 @@ def _middleware_event_sink(emit: EventSink) -> Callable[[MiddlewareEvent], None]
 
 
 MAX_FOLLOW_UP_QUERIES = 3
+OPENING_RECORD_LIMIT = 30
 
 
 class _RunnerState(TypedDict, total=False):
     investigation: InvestigationState
+
+
+def _login_windows(times: list[datetime], keep: int = 3) -> list[tuple[datetime, datetime]]:
+    """每次改动前一小时到后十分钟；相邻的合并，太多时留第一段和最近几段。"""
+
+    windows: list[tuple[datetime, datetime]] = []
+    for moment in times:
+        start, end = moment - timedelta(hours=1), moment + timedelta(minutes=10)
+        if windows and start <= windows[-1][1]:
+            windows[-1] = (windows[-1][0], end)
+        else:
+            windows.append((start, end))
+    return windows if len(windows) <= keep else [windows[0], *windows[1 - keep:]]
 
 
 class MiddlewareJudgmentRunner:
@@ -656,20 +671,57 @@ class MiddlewareJudgmentRunner:
 
     # -- internals -----------------------------------------------------------
 
-    def _read_alert_file(self, state: InvestigationState) -> Any:
-        """开场先把告警文件的内容查出来：每次都要看，不值得让模型花一轮，也不能指望它每次都记得。"""
+    def _ask(self, label: str, tool: str, arguments: dict[str, Any]) -> Any:
+        """开场查询查不成只记一笔，不影响调查。"""
 
-        path = str(state.raw_input.get("File_path") or "").strip()
-        if not self.read_alert_file or not path or "query_file_contents" not in getattr(self.gateway, "tool_names", ()):
+        if tool not in getattr(self.gateway, "tool_names", ()):
             return None
         try:
-            result = self.gateway.invoke("query_file_contents", {
-                "host_refs": list(state.scope.host_ids), "paths": [path]}, self.context, self.ledger)
+            return self.gateway.invoke(tool, arguments, self.context, self.ledger)
         except (DataAccessError, ValueError, KeyError) as error:
-            self.emit("tool_error", "告警文件内容没有查成，调查照常继续", {
-                "node": "execute", "tool_name": "query_file_contents", "error_type": type(error).__name__})
-            return "没有查成，需要时可用 query_file_contents 再试"
-        return brief_result(result) if result.activities else "没有采集到内容"
+            self.emit("tool_error", f"{label}没有查成，调查照常继续", {
+                "node": "execute", "tool_name": tool, "error_type": type(error).__name__})
+            return None
+
+    def _opening_records(self, state: InvestigationState) -> dict[str, Any]:
+        """开场先把每次都要看的记录查好：不占模型轮数，也不指望它每次都记得查、查得够久。
+
+        按路径查改动，因为文件被换掉后会变成另一个文件引用；登录只取每次改动前后一段，
+        免得真实主机上几天的登录把有用的记录淹没。
+        """
+
+        path = str(state.raw_input.get("File_path") or "").strip()
+        if not self.read_alert_file or not path:
+            return {}
+        hosts = list(state.scope.host_ids)
+        show = lambda result, empty: ("没有查成" if result is None else
+                                      brief_result(result) if result.activities else empty)
+        found = {"系统已查到的告警文件内容和属性": show(
+            self._ask("告警文件内容", "query_file_contents", {"host_refs": hosts, "paths": [path]}), "没有采集到内容")}
+        changes = self._ask("告警文件的改动", "query_file_activities", {
+            "host_refs": hosts, "paths": [path], "operations": ["create", "write", "rename", "delete"],
+            "limit": OPENING_RECORD_LIMIT})
+        found["系统已查到的这个路径上的改动（不限时间）"] = show(changes, "没有改动记录")
+        times = sorted(item.observed_at for item in changes.activities) if changes else []
+        if times:
+            versions = {item.content_digest or item.file_ref for item in changes.activities if item.operation != "delete"}
+            found["改动小结"] = (
+                f"共 {len(times)} 次，从 {times[0].isoformat()} 到 {times[-1].isoformat()}"
+                + (f"；先后有 {len(versions)} 个内容不同的文件用过这个路径，要分清告警说的是哪一个" if len(versions) > 1 else "")
+                + ("；还有更多改动没有列出，需要继续翻页" if changes.execution_boundary.next_cursor else "")
+                + "。后面的查询要覆盖到最后一次改动之后。")
+            found["系统已查到的每次改动前后的登录"] = [show(self._ask(
+                "改动前后的登录", "query_authentication_activities", {
+                    "host_refs": hosts, "start_time": start.isoformat(), "end_time": end.isoformat(),
+                    "limit": OPENING_RECORD_LIMIT}), f"{start.isoformat()} 到 {end.isoformat()} 没有登录记录")
+                for start, end in _login_windows(times)]
+        name = path.rsplit("/", 1)[-1]
+        words = [path, str(state.raw_input.get("File_hash") or ""), name if len(name) >= 5 else ""]
+        found["系统已查到的提到这个文件的变更单、运维和其他记录"] = show(self._ask(
+            "提到这个文件的记录", "query_extension_activities", {
+                "host_refs": hosts, "mentions": [word for word in words if word], "limit": OPENING_RECORD_LIMIT}),
+            "没有提到这个文件的记录")
+        return found
 
     def _planned_only(self, messages: list[Any]) -> list[str]:
         """模型有时把下一批查询写成文字就停了。最后一段话点名了工具、进程和文件又没查全，就是这种情况。"""
@@ -683,7 +735,7 @@ class MiddlewareJudgmentRunner:
     def _investigate(self, state: InvestigationState, bridge: LlmEventBridge) -> None:
         config = {"recursion_limit": self.recursion_limit, "callbacks": [bridge]}
         result = self.agent.invoke(
-            {"messages": [("user", self._initial_message(state, self._read_alert_file(state)))]}, config=config)
+            {"messages": [("user", self._initial_message(state, self._opening_records(state)))]}, config=config)
         missing = self._planned_only(result["messages"])
         if missing:
             self.emit("gate", "模型只写了查询计划，没有真的去查，提醒它继续", {"node": "gate", "missing": missing})
@@ -729,7 +781,7 @@ class MiddlewareJudgmentRunner:
         state.budget.tool_calls_used += added
         return added
 
-    def _initial_message(self, state: InvestigationState, alert_file: Any = None) -> str:
+    def _initial_message(self, state: InvestigationState, opening: dict[str, Any] | None = None) -> str:
         """Build the case briefing without model-supplied identity or budget fields."""
         from ..case_management.application.intake import parse_detail
 
@@ -764,7 +816,7 @@ class MiddlewareJudgmentRunner:
                 "parent_pid": source_context.get("parent_pid"),
                 "process_context": process_clues,
             },
-            **({"系统已查到的告警文件内容和属性": alert_file} if alert_file is not None else {}),
+            **(opening or {}),
         }
         return (
             "请开始调查以下未知文件告警。案件起点如下；可按调查需要查询和关联更多数据。"

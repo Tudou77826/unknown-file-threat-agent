@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Literal
+import json
+from typing import Annotated, Any, Literal
 
 from pydantic import Field, model_validator
 
@@ -52,6 +53,7 @@ class SocketActivityQuery(ActivityQueryBase):
 class FileActivityQuery(ActivityQueryBase):
     activity_type: Literal["file"] = "file"
     file_refs: list[str] = Field(default_factory=list)
+    paths: list[str] = Field(default_factory=list)
     process_refs: list[str] = Field(default_factory=list)
     operations: list[Literal["create", "write", "rename", "delete", "execute", "observe"]] = Field(default_factory=list)
 
@@ -82,6 +84,20 @@ class AssetActivityQuery(ActivityQueryBase):
 class ExtensionActivityQuery(ActivityQueryBase):
     activity_type: Literal["extension"] = "extension"
     extension_schemas: list[str] = Field(default_factory=list)
+    mentions: list[str] = Field(default_factory=list)
+
+
+def matches_text_filters(activity: Any, query: ActivityQueryBase) -> bool:
+    """路径要完全相同；关键词只要在来源记录里出现过任意一个。"""
+
+    paths = getattr(query, "paths", [])
+    if paths and getattr(activity, "path", None) not in paths:
+        return False
+    mentions = [text.casefold() for text in getattr(query, "mentions", []) if text.strip()]
+    if not mentions:
+        return True
+    written = json.dumps(activity.extension, ensure_ascii=False, default=str).casefold()
+    return any(text in written for text in mentions)
 
 
 ActivityQuery = Annotated[

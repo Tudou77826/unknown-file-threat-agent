@@ -40,8 +40,8 @@ TOOL_DEFINITIONS = [
     ("query_socket_activities", SocketActivitiesInput,
      "查询 socket 活动：进程的收发字节与 socket 会话。"),
     ("query_file_activities", FileActivitiesInput,
-     "查询文件活动：创建、写入、重命名、删除、执行和读取；支持按 file_refs 等过滤，"
-     "不直接按路径或哈希过滤。可先搜索文件实体获取引用，再按该引用查询。"),
+     "查询文件活动：创建、写入、重命名、删除、执行和读取；可直接按完整路径 paths 过滤。"
+     "同一路径上的文件被换掉后会变成另一个文件引用，只按 file_refs 查会漏掉替换前后的记录。"),
     ("query_file_contents", FileContentsInput,
      "读取文件里写了什么：已采集的脚本、配置、定时任务等文件的内容，以及属主和权限。可直接按完整路径查。"
      "判断一个文件是做什么用的，先看这里。没有返回表示没有采集到内容，不表示文件是空的。"),
@@ -57,7 +57,7 @@ TOOL_DEFINITIONS = [
      "查询登录与账号会话事件：登入尝试（成功/失败）、su/sudo 切换账号的会话记录。"
      "公钥/账号持久化类调查的关键半事实——'凭据被真实使用'由此证实。"),
     ("query_extension_activities", ExtensionActivitiesInput,
-     "查询变更单、运维记录、应用会话、请求响应等其他记录，可按主机、实体或时间过滤。核对某个操作有没有登记时要查这里。扩展类型是完整标识且为精确匹配；"
+     "查询变更单、运维记录、应用会话、请求响应等其他记录，可按主机、实体、时间或关键词 mentions 过滤。核对某个操作有没有登记时要查这里。扩展类型是完整标识且为精确匹配；"
      "不认识具体标识时不要猜测 extension_schemas，先省略该字段查询并查看结果中的 extension_schema。"),
     ("search_entities", SearchEntitiesInput,
      "按实体类型或关键词查找主机、文件、进程、账号和网络端点等；返回实体引用，可继续探索关系及来源记录。"),
@@ -78,7 +78,7 @@ TOOL_EXAMPLES = {
     "query_process_activities": {"host_refs": ["host-a"], "operations": ["execute"]},
     "query_network_activities": {"host_refs": ["host-a"], "protocols": ["tcp"]},
     "query_socket_activities": {"host_refs": ["host-a"]},
-    "query_file_activities": {"host_refs": ["host-a"], "operations": ["write"]},
+    "query_file_activities": {"host_refs": ["host-a"], "paths": ["/usr/local/bin/example"]},
     "query_file_contents": {"host_refs": ["host-a"], "paths": ["/etc/cron.d/example"]},
     "query_service_activities": {"host_refs": ["host-a"], "operations": ["start"]},
     "query_package_activities": {"host_refs": ["host-a"]},

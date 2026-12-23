@@ -125,6 +125,7 @@ class ReferenceEventParser:
                     (x for x in subjects if x.startswith("file:")), f"file:{host}:unknown"
                 )),
                 path=data.get("path"), operation=str(data.get("operation", "create")),
+                content_digest=data.get("content_sha256"),
                 acting_process_ref=data.get("acting_process_ref"),
             ))
         elif event_type == "systemd_event":

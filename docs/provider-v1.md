@@ -72,6 +72,8 @@ reports = "site_adapter.exports:tools"
 | 业务聚合表 | 自定义工具 | 导出次数等统计用于发现线索。要核实具体行为，继续查询活动明细和原文 |
 | 实体索引 | `search_entities`、`resolve_entity`、`find_relations`、`list_entity_timeline` | 保留来源标识。不同来源中同名的实体先作为候选线索 |
 
+`query_file` 应支持按完整路径 `paths` 过滤，`query_extension` 应支持按关键词 `mentions` 过滤。调查开场要靠它们查出告警文件在这个路径上的全部改动，以及提到它的变更单和运维记录。旧适配包不改也能用：宿主会把返回的这一页再筛一遍，但有用的记录可能排在后面几页，所以仍建议在数据源里过滤。文件活动请填写 `path` 和 `content_digest`，没有哈希就无法和变更单核对。
+
 ### 告警和活动如何对应
 
 - **告警身份**由来源分区 `tenant_id`、来源系统 `source_system` 和记录 ID `source_record_id` 共同确定。保留源端稳定主键。同主机、同哈希的两次告警仍可分别调查。

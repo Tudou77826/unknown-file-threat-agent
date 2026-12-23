@@ -56,7 +56,7 @@ _ARGUMENT_LABELS = {
     "source_event_types": "来源类型只要", "extension_schemas": "扩展类型只要",
     "text": "关键词", "entity_type": "实体类型", "entity_ref": "实体", "alias_ref": "候选实体",
     "activity_refs": "指定记录", "operation": "统计方式", "skill_name": "技能", "query": "检索词",
-    "results": "结果只要",
+    "results": "结果只要", "paths": "路径等于", "mentions": "提到",
 }
 
 _LEVEL_CLAIMS = {
@@ -136,11 +136,15 @@ def _blocked_by(arguments: dict[str, Any], record: StoredRecord) -> list[str]:
     executable = arguments.get("executable")
     if executable and payload.get("executable") != executable:
         add("executable")
-    for key, actual in (("operations", payload.get("operation")), ("protocols", payload.get("protocol")),
+    for key, actual in (("operations", payload.get("operation")), ("paths", payload.get("path")), ("protocols", payload.get("protocol")),
                         ("results", payload.get("result")),
                         ("extension_schemas", payload.get("extension_schema"))):
         if arguments.get(key) and actual not in arguments[key]:
             add(key)
+    words = [str(word).casefold() for word in arguments.get("mentions") or [] if str(word).strip()]
+    written = json.dumps(payload.get("extension") or {}, ensure_ascii=False, default=str).casefold()
+    if words and not any(word in written for word in words):
+        add("mentions")
     known = record.link_refs | {str(payload.get(key)) for key in (
         "service_ref", "user_ref", "socket_ref", "destination_endpoint_ref", "asset_ref", "host_ref")}
     known |= {str(ref) for ref in payload.get("subject_refs") or []}

@@ -91,6 +91,10 @@ class SocketActivitiesInput(DomainActivityQueryInput):
 
 class FileActivitiesInput(DomainActivityQueryInput):
     file_refs: list[str] = Field(default_factory=list, description="按文件引用过滤")
+    paths: list[str] = Field(
+        default_factory=list,
+        description="按完整路径过滤。文件被换掉后引用会变，要看一个路径上先后发生过什么就用这个",
+    )
     process_refs: list[str] = Field(default_factory=list, description="按进程引用过滤")
     operations: list[Literal["create", "write", "rename", "delete", "execute", "observe"]] = Field(
         default_factory=list, description="文件操作"
@@ -126,6 +130,9 @@ class ExtensionActivitiesInput(DomainActivityQueryInput):
     extension_schemas: list[str] = Field(
         default_factory=list,
         description="按完整扩展类型标识精确匹配；仅填写已在查询结果中见到的 extension_schema，未知时省略以发现类型。",
+    )
+    mentions: list[str] = Field(
+        default_factory=list, description="只要提到其中任一文字的记录，例如文件名、完整路径、哈希或单号",
     )
 
 

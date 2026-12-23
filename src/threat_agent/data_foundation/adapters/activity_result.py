@@ -58,7 +58,7 @@ def _scope_snapshot(query, start, end, hosts=None) -> QueryScopeSnapshot:
     for name in (
         "source_event_types", "process_refs", "endpoint_refs", "socket_refs", "file_refs",
         "service_refs", "package_refs", "asset_refs", "user_refs", "results",
-        "operations", "protocols", "extension_schemas",
+        "operations", "protocols", "extension_schemas", "paths", "mentions",
     ):
         value = getattr(query, name, None)
         if value:
@@ -84,12 +84,12 @@ def _interface_definition(query) -> QueryInterfaceDefinition:
         "process": ["process_refs", "operations", "executable"],
         "network": ["process_refs", "endpoint_refs", "protocols"],
         "socket": ["process_refs", "socket_refs"],
-        "file": ["file_refs", "process_refs", "operations"],
+        "file": ["file_refs", "paths", "process_refs", "operations"],
         "service": ["service_refs", "operations"],
         "package": ["package_refs", "file_refs"],
         "asset": ["asset_refs"],
         "authentication": ["user_refs", "results"],
-        "extension": ["extension_schemas"],
+        "extension": ["extension_schemas", "mentions"],
     }[query.activity_type]
     return QueryInterfaceDefinition(
         tenant_id=query.tenant_id,

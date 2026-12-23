@@ -17,6 +17,7 @@ from ...contracts import (
     ServiceActivityQuery,
     SocketActivityQuery,
 )
+from ...contracts.activity_query import matches_text_filters
 from ..ports.evidence_query import DataAccessError
 from .activity_result import _evidence_reference, _interface_definition, _scope_snapshot, build_activity_result
 from .activity_store import SQLiteActivityStore, _read_activity
@@ -174,6 +175,8 @@ class SQLiteActivityQueryAdapter:
             requested = getattr(query, field, [])
             if requested and not actual.intersection(requested):
                 return False
+        if not matches_text_filters(activity, query):
+            return False
         operations = getattr(query, "operations", [])
         if operations and getattr(activity, "operation", None) not in operations:
             return False
