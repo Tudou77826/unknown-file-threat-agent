@@ -132,7 +132,7 @@ def test_gateway_exposes_domain_data_tools_and_routes_typed_query(tmp_path: Path
         assert gateway.tool_names == (
             "query_related_alerts",
             "query_process_activities", "query_network_activities", "query_socket_activities",
-            "query_file_activities", "query_service_activities", "query_package_activities",
+            "query_file_activities", "query_file_contents", "query_service_activities", "query_package_activities",
             "query_asset_activities", "query_authentication_activities", "query_extension_activities", "search_entities", "explore_entity",
             "get_raw_records", "calculate_activity_metrics",
         )

@@ -11,11 +11,12 @@ license: Internal
 1. **锚定实体与起点**：告警中的文件路径、哈希、进程链仅为待核实线索。先用 `search_entities` 查找目标主机、文件与进程实体引用，再用 `explore_entity` 查看已有关系和来源活动。
 2. **核实执行与进程血缘**：调用 `query_process_activities` 验证未知文件是否真实执行、由谁启动（父子进程、命令行、运行账号 `euid`、会话与时间）。
 3. **追踪文件来源与落地**：用 `query_file_activities` 核对创建、替换或写入文件的进程，再与本次执行实例关联。
+   - 用 `query_file_contents` 按路径读取脚本、配置、定时任务的内容和权限。文件实际写了什么，比它放在哪、叫什么名字更能说明用途。
 4. **核查运行时行为**：
    - 外联/远控：调用 `query_network_activities` 与 `query_socket_activities` 查看目标端点、协议、周期连接与收发流量；必要时用 `calculate_activity_metrics` 统计连接模式或传输汇总。
    - 持久化：调用 `query_service_activities` 检查 systemd 服务写入、启用与启动；结合 `query_file_activities` 检查 cron、authorized_keys、shell profile 等配置。
    - 账号与认证：调用 `query_authentication_activities` 检查 SSH/PAM 登录与 `su`/`sudo` 切换记录，确认凭据是否被真实使用。
-   - 扩展与应用上下文：按需调用 `query_extension_activities` 与 `query_related_alerts` 获取应用会话、远端指令响应或关联告警线索。
+   - 扩展与应用上下文：按需调用 `query_extension_activities` 与 `query_related_alerts` 获取变更单、运维记录、应用会话、远端指令响应或关联告警线索。
 5. **反证与业务基线核查**：比较同账号实际执行的任务、进程参数、访问对象和结果，检验正常维护是否解释本次行为。
 6. **原文核对与收敛**：对关键结论所依赖的活动，调用 `get_raw_records` 核对原始记录（仅可传入本次运行已返回的 `activity_id`）。
 

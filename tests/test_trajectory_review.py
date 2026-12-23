@@ -77,6 +77,26 @@ def _events():
     ]
 
 
+def test_new_review_steps_show_what_was_disputed_and_what_was_corrected():
+    report = {"verdict_level": "suspicious", "verdict_summary": "可疑", "units": [{"text": "约 90 秒内完成。"}]}
+    events = [
+        ("model_output", {"call": "synthesize", "output": report}),
+        ("model_output", {"call": "verdict_review", "output": {"level": "unknown", "why": "内容没看到"}}),
+        ("gate", {"action": "verdict_disputed", "drafted": "suspicious", "why": "内容没看到", "question": "脚本内容"}),
+        ("tool", {"tool_name": "query_file_contents", "arguments": {}, "returned_count": 0}),
+        ("round", {"round": 3}),
+        ("model_output", {"call": "rejudge_judgment", "output": report}),
+        ("repair", {"action": "wording_fixed", "edits": [{"claim": "约 90 秒", "replacement": "120 秒"}]}),
+        ("report", {"verdict": "suspicious", "publication_status": "grounded"}),
+    ]
+    facts = build_facts([(index, kind, "", details) for index, (kind, details) in enumerate(events, 1)], [],
+                        run_name="r", case_name="c")
+    assert [(step.kind, step.passed) for step in facts.steps] == [
+        ("report", None), ("check", False), ("query", None), ("report", None), ("check", True), ("publish", None)]
+    assert "可疑" in facts.steps[1].findings[0].claim and "脚本内容" in facts.steps[1].findings[0].reason
+    assert facts.steps[4].findings[0].reason == "已改成“120 秒”"
+
+
 def _review(**changes):
     def step(ref, status, **extra):
         return {"step": ref, "status": status, "did": "查了", **extra}

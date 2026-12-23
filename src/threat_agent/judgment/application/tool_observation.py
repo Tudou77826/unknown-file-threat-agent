@@ -21,7 +21,7 @@ from typing import Any
 # 后模型永远看不到——setuid 案的"非特权用户执行 root 程序"半事实丢失。
 # 摘要按白名单透出这些键；文件内容类给截断预览，全文走 get_raw_records。
 _EXTENSION_DATA_KEYS = (
-    "uid", "euid",
+    "user", "uid", "euid", "method",
     "modify_time", "change_time", "birth_time", "access_time",
     "registered", "registry_available", "owns_file", "package",
     "approved", "remote_ip",
@@ -100,6 +100,7 @@ _ACTIVITY_FIELDS = (
     "repository",
     "signature_valid",
     "user_ref",
+    "service",
     "source_ip",
     "result",
 )

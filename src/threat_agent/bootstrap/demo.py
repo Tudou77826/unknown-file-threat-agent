@@ -237,10 +237,11 @@ class ObservableReportComposer:
         _check_stopped(self.stop_event)
         return result
 
-    def rejudge_judgment(self, state, judgment, catalog, issues, *, attempt):
+    def rejudge_judgment(self, state, judgment, catalog, issues, *, attempt, verdict_review=None):
         _check_stopped(self.stop_event)
         prev_verdict = self._verdict_level(judgment)
-        self.emit("gate", f"结案判断单元级重判（第 {attempt} 次，仅修正问题单元）", {
+        self.emit("gate", f"结案判断单元级重判（第 {attempt} 次，仅修正问题单元）" if verdict_review is None
+                  else "根据全部记录重定结论", {
             "node": "gate",
             "action": "rejudge",
             "attempt": attempt,
@@ -248,7 +249,8 @@ class ObservableReportComposer:
             "issue_codes": sorted({issue.code for issue in issues}),
             "issues": self._issue_summaries(issues),
         })
-        result = self.delegate.rejudge_judgment(state, judgment, catalog, issues, attempt=attempt)
+        result = self.delegate.rejudge_judgment(
+            state, judgment, catalog, issues, attempt=attempt, verdict_review=verdict_review)
         _check_stopped(self.stop_event)
         self.emit("gate", f"结案判断单元级重判完成（第 {attempt} 次）", {
             "node": "gate",
@@ -259,10 +261,17 @@ class ObservableReportComposer:
         })
         return result
 
-    def review_judgment(self, state, draft):
+    def review_verdict(self, state, draft):
         _check_stopped(self.stop_event)
-        self.emit("thinking", "辅助核对报告说法与实际查询范围", {"node": "gate"})
-        result = self.delegate.review_judgment(state, draft)
+        self.emit("thinking", "复核结论：查到的记录够不够下这个结论", {"node": "gate"})
+        result = self.delegate.review_verdict(state, draft)
+        _check_stopped(self.stop_event)
+        return result
+
+    def review_wording(self, state, draft):
+        _check_stopped(self.stop_event)
+        self.emit("thinking", "核对报告句子，写错的直接改正", {"node": "gate"})
+        result = self.delegate.review_wording(state, draft)
         _check_stopped(self.stop_event)
         return result
 
@@ -521,6 +530,7 @@ def assemble_investigation_run(
         recursion_limit=settings.graph.recursion_limit,
         stop_event=stop_event,
         skills_dir=skills_dir,
+        read_alert_file=True,
     )
     response_graph = ResponseGraph(
         response_planner,

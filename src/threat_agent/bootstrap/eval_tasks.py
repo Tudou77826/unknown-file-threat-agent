@@ -376,24 +376,26 @@ class SecAgentEvalTask:
         events_path = workdir / "events.jsonl"
         events_file = events_path.open("w", encoding="utf-8")
         event_seq = 0
+        event_lock = threading.Lock()
 
         def emit(kind: str, message: str, details: dict | None = None) -> None:
             nonlocal event_seq
-            event_seq += 1
-            events_file.write(
-                json.dumps(
-                    {
-                        "sequence": event_seq,
-                        "at": datetime.now(timezone.utc).isoformat(),
-                        "kind": kind,
-                        "message": message,
-                        "details": details or {},
-                    },
-                    ensure_ascii=False,
-                    default=str,  # 事件 details 可能携带 datetime 等非 JSON 对象
+            with event_lock:  # 审核并行调用，事件会从多个线程写入
+                event_seq += 1
+                events_file.write(
+                    json.dumps(
+                        {
+                            "sequence": event_seq,
+                            "at": datetime.now(timezone.utc).isoformat(),
+                            "kind": kind,
+                            "message": message,
+                            "details": details or {},
+                        },
+                        ensure_ascii=False,
+                        default=str,  # 事件 details 可能携带 datetime 等非 JSON 对象
+                    )
+                    + "\n"
                 )
-                + "\n"
-            )
 
         try:
             state = initialize_state(raw)

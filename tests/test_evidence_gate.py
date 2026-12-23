@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+import pytest
+
 from threat_agent.case_management import initialize_state
 from threat_agent.contracts import (
     CandidateVerdict,
@@ -14,6 +16,7 @@ from threat_agent.contracts.data_boundary import (
     QueryScopeSnapshot,
 )
 from threat_agent.contracts.activity import (
+    ExtensionActivity,
     FileActivity,
     NetworkActivity,
     ProcessActivity,
@@ -72,6 +75,10 @@ def _activity(kind, operation):
             **base, process_ref="process:host-1:1:100", operation=operation,
             direction="outbound",
         )
+    if kind == "content":
+        return ExtensionActivity(
+            **base, extension_schema="test", extension={"source_event_type": operation},
+        )
     if kind == "file":
         return FileActivity(
             **base, file_ref="file:host-1:a", operation=operation,
@@ -115,22 +122,37 @@ def test_confirmed_backdoor_c2_kept_when_floor_met_by_cited_evidence():
 
 
 def test_uncited_ledger_data_cannot_help_verdict_pass_the_floor():
-    # The run observed execution AND network activity, but the verdict cites
-    # only the process activity: the network capability must not be borrowed.
+    # 查到过执行记录，但结论只引用了文件改动：不能借用没引用的记录。
     state = _with_activities(_state(), [
         _activity("process", "execute"),
-        _activity("network", "connect"),
+        _activity("file", "write"),
     ])
-    process_ref = state.tool_ledger.query_results[0].activities[0].activity_id
-    assert collect_capabilities(state) == {"execution", "network"}
+    file_ref = state.tool_ledger.query_results[0].activities[1].activity_id
+    assert collect_capabilities(state) == {"execution", "file_change"}
     assert cited_capabilities(
-        state, _verdict(VerdictLevel.CONFIRMED_MALICIOUS, "backdoor_c2", [process_ref])
-    ) == {"execution"}
+        state, _verdict(VerdictLevel.CONFIRMED_MALICIOUS, "backdoor_c2", [file_ref])
+    ) == {"file_change"}
     verdict = gate_verdict(
-        state, _verdict(VerdictLevel.CONFIRMED_MALICIOUS, "backdoor_c2", [process_ref])
+        state, _verdict(VerdictLevel.CONFIRMED_MALICIOUS, "backdoor_c2", [file_ref])
     )
     assert verdict.level == VerdictLevel.SUSPICIOUS
-    assert any("网络连接" in item for item in verdict.limitations)
+    assert any("进程/文件执行" in item for item in verdict.limitations)
+
+
+@pytest.mark.parametrize("threat_type,kind,operation,kept", [
+    ("data_exfiltration", "process", "execute", True),
+    ("backdoor_c2", "content", "file_content", True),
+    ("ransomware", "process", "execute", True),
+    ("ransomware", "file", "write", True),
+    ("backdoor_c2", "content", "file_stat_snapshot", False),
+    ("data_exfiltration", "file", "write", False),
+    ("backdoor_c2", "network", "connect", False),
+])
+def test_confirmed_needs_a_visible_action_but_never_a_network_record(threat_type, kind, operation, kept):
+    state = _with_activities(_state(), [_activity(kind, operation)])
+    ref = state.tool_ledger.query_results[0].activities[0].activity_id
+    verdict = gate_verdict(state, _verdict(VerdictLevel.CONFIRMED_MALICIOUS, threat_type, [ref]))
+    assert (verdict.level == VerdictLevel.CONFIRMED_MALICIOUS) is kept
 
 
 def test_evidence_reference_ids_resolve_to_cited_activities():
@@ -152,7 +174,6 @@ def test_confirmed_backdoor_c2_downgraded_when_floor_unmet():
     verdict = gate_verdict(state, _verdict(VerdictLevel.CONFIRMED_MALICIOUS, "backdoor_c2"))
     assert verdict.level == VerdictLevel.SUSPICIOUS
     assert any("证据门槛未满足" in item for item in verdict.limitations)
-    assert any("网络连接" in item for item in verdict.limitations)
 
 
 def test_benign_verdict_never_upgraded_or_touched():

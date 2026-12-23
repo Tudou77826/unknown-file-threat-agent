@@ -114,6 +114,7 @@ TOOL_ZH = {
     "query_package_activities": "软件包来源",
     "query_asset_activities": "资产基线",
     "query_extension_activities": "扩展记录",
+    "query_file_contents": "文件内容",
     "search_entities": "实体查询",
     "explore_entity": "实体关联探索",
     "get_raw_records": "原始记录",

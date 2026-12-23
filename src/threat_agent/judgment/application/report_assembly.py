@@ -11,8 +11,10 @@ Division of labor (the pipeline's contract):
   pointers to canonical IDs, numbers statements, fills query boundaries,
   asserted hosts/times and the supporting-reference union. The published
   shape is byte-for-byte the legacy one; only the production method changes.
-- A separate model call checks report claims against observed query results
-  and their boundaries. This is an aid, not a proof of semantic correctness.
+- Two parallel model calls check the draft before delivery: one asks whether
+  the records support the verdict, the other returns corrected sentences that
+  code swaps in. A disputed verdict triggers at most ONE follow-up query round
+  and ONE rewrite; nothing loops back into the review.
 - Repair is tiered. Deterministic backstops first (refill/clamp/strip —
   never generate, never alter a natural-language claim); only semantic
   failures (a unit with no usable citation) go back to the model as a
@@ -27,10 +29,12 @@ from __future__ import annotations
 
 import json
 import time
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from dataclasses import dataclass, field
 from typing import Any, Callable, Literal
 
-from pydantic import Field
+from pydantic import ConfigDict, Field, field_validator
 
 from ...contracts.investigation import CandidateVerdict, VerdictLevel
 from ...contracts.operations import AttackChainStep, AttackChainStepStatus
@@ -51,7 +55,17 @@ from .report_validation import (
     resolved_relation_ids,
 )
 from .reporting import DeterministicFallbackBuilder, ReportPublisher, StructuredReportComposer, report_context
-from .report_review import REVIEW_INSTRUCTIONS, SemanticReview, review_context, supported_claim_texts
+from .report_review import (
+    VERDICT_REVIEW_INSTRUCTIONS,
+    VERDICT_STANDARD,
+    WORDING_REVIEW_INSTRUCTIONS,
+    VerdictReview,
+    WordingReview,
+    apply_wording,
+    disagrees,
+    without_contradiction,
+    review_context,
+)
 
 ThreatType = Literal["backdoor_c2", "data_exfiltration", "ransomware", "other", "unknown"]
 
@@ -63,22 +77,41 @@ _SECTION_PREFIX = {
 }
 
 
+def _as_list(value: Any) -> Any:
+    """只有一条时模型常直接写成一句话，按一条的列表收下。"""
+    if isinstance(value, str):
+        return [value] if value.strip() else []
+    return value
+
+
+# 结论、引用、栏目照旧严查；多写一栏或少一层括号不影响意思，不值得丢掉整份研判。
+_LENIENT = ConfigDict(extra="ignore")
+
+
 class JudgmentUnit(StrictModel):
     """One natural-language statement plus its citation pointers."""
+
+    model_config = _LENIENT
 
     section: Literal["current_situation", "affected_scope", "key_evidence", "counter_evidence"]
     text: str = Field(min_length=1)
     refs: list[str] = Field(default_factory=list)
     limitations: list[str] = Field(default_factory=list)
 
+    _lists = field_validator("refs", "limitations", mode="before")(_as_list)
+
 
 class AttackChainUnit(StrictModel):
     """One stage in the scenario's expected attack/behavior chain."""
+
+    model_config = _LENIENT
 
     stage: str = Field(min_length=1)
     status: AttackChainStepStatus
     summary: str = Field(min_length=1)
     refs: list[str] = Field(default_factory=list)
+
+    _lists = field_validator("refs", mode="before")(_as_list)
 
 
 class InvestigationJudgment(StrictModel):
@@ -87,6 +120,8 @@ class InvestigationJudgment(StrictModel):
     Everything here is judgment or selection; every mechanical field of the
     published report is derived by :func:`assemble_report_draft`.
     """
+
+    model_config = _LENIENT
 
     verdict_level: VerdictLevel
     threat_type: ThreatType
@@ -99,6 +134,16 @@ class InvestigationJudgment(StrictModel):
     confirmed_relations: list[str] = Field(default_factory=list)
     unresolved_questions: list[str] = Field(default_factory=list)
     limitations: list[str] = Field(default_factory=list)
+
+    _lists = field_validator("threat_scenarios", "verdict_refs", "contradicting_refs", "confirmed_relations",
+                             "unresolved_questions", "limitations", mode="before")(_as_list)
+
+    @field_validator("attack_chain", mode="before")
+    @classmethod
+    def _drop_empty_steps(cls, value: Any) -> Any:
+        if not isinstance(value, list):
+            return value
+        return [step for step in value if not (isinstance(step, dict) and not str(step.get("summary") or "").strip())]
 
 
 @dataclass
@@ -255,9 +300,14 @@ class PointerCatalog:
         return self._index_block
 
 
+_UNVERIFIED_REFS = "有 {count} 条引用在本次记录中找不到，已去掉"
+
+
 @dataclass
 class AssemblyNotes:
     dropped_refs: list[str] = field(default_factory=list)
+    # 查询编号本身有效，只是不放在结论层，不算被丢弃
+    moved_query_refs: list[str] = field(default_factory=list)
     downgraded_relations: list[str] = field(default_factory=list)
 
 
@@ -315,11 +365,8 @@ def assemble_report_draft(
         position = len(sections[unit.section]) + 1
         unit_limitations = list(unit.limitations)
         if rejected:
-            # Transparency for every deterministic deletion — the reader can
-            # always see what the assembler dropped and why.
-            unit_limitations.append(f"dropped_refs:{','.join(rejected)}")
-        if not resolved and unit.refs:
-            unit_limitations.append("unit_refs_all_dropped")
+            # 具体编号记在装配事件里；报告只写看得懂的话，也免得审核把内部标记当成报告自相矛盾。
+            unit_limitations.append(_UNVERIFIED_REFS.format(count=len(rejected)))
         sections[unit.section].append(
             {
                 "statement_id": f"{prefix}-{position:02d}",
@@ -335,11 +382,8 @@ def assemble_report_draft(
     verdict_contradicting_resolved = resolve_into(judgment.contradicting_refs)
     verdict_supporting, moved_supporting = split_query_refs(verdict_supporting_resolved)
     verdict_contradicting, moved_contradicting = split_query_refs(verdict_contradicting_resolved)
-    if moved_supporting:
-        notes.dropped_refs.extend(moved_supporting)
-    if moved_contradicting:
-        # 查询引用留在陈述层（反证陈述里本就引用同一批查询），结论层不放
-        notes.dropped_refs.extend(moved_contradicting)
+    # 查询引用留在陈述层（反证陈述里本就引用同一批查询），结论层不放
+    notes.moved_query_refs.extend([*moved_supporting, *moved_contradicting])
     add_supporting(verdict_supporting)
 
     # confirmed_relations: resolved only; candidates are downgraded out with
@@ -375,12 +419,11 @@ def assemble_report_draft(
     asserted_end = max(observed) if observed else scope_end
 
     limitations = list(judgment.limitations)
-    limitations.extend(f"candidate_relation_not_confirmed:{rid}" for rid in notes.downgraded_relations)
-    # Assembly events are not necessarily available to a report reader. Keep
-    # the complete dropped-reference list on the published report as well,
-    # including drops from verdict and relation fields (not only statements).
+    if notes.downgraded_relations:
+        limitations.append(f"有 {len(notes.downgraded_relations)} 个实体关系只是候选，没有当作已确认事实")
+    # 编号清单在“报告骨架装配完成”事件里，包括结论和关系字段丢掉的引用。
     if notes.dropped_refs:
-        limitations.append(f"dropped_refs:{','.join(dict.fromkeys(notes.dropped_refs))}")
+        limitations.append(_UNVERIFIED_REFS.format(count=len(set(notes.dropped_refs))))
 
     assembled_chain: list[AttackChainStep] = []
     for idx, step in enumerate(judgment.attack_chain, start=1):
@@ -508,7 +551,7 @@ def apply_assembly_backstops(
             update["verdict"] = draft.verdict.model_copy(update=verdict_update)
         if removed_refs:
             update["limitations"] = [
-                *draft.limitations, f"dropped_refs:{','.join(dict.fromkeys(removed_refs))}"
+                *draft.limitations, _UNVERIFIED_REFS.format(count=len(set(removed_refs)))
             ]
         changed = True
 
@@ -554,10 +597,12 @@ class AssembledReportComposer:
             self.structured_model = model.with_structured_output(
                 InvestigationJudgment, method="json_mode"
             )
-            self.review_model = model.with_structured_output(SemanticReview, method="json_mode")
+            self.verdict_review_model = model.with_structured_output(VerdictReview, method="json_mode")
+            self.wording_review_model = model.with_structured_output(WordingReview, method="json_mode")
         else:
             self.structured_model = forced_structured(model, InvestigationJudgment)
-            self.review_model = forced_structured(model, SemanticReview)
+            self.verdict_review_model = forced_structured(model, VerdictReview)
+            self.wording_review_model = forced_structured(model, WordingReview)
         schema = json.dumps(InvestigationJudgment.model_json_schema(), ensure_ascii=False)
         self.synthesis_system_prompt = BEHAVIOR_JUDGMENT_RULE + (
             "你是未知文件安全调查的结案研判模型。调查已经结束，你只做一次判断性总结："
@@ -578,6 +623,7 @@ class AssembledReportComposer:
             "区分观察到的远程操作能力和未获授权的恶意使用：如果合法运维或授权尚是有证据支持、但未被核实的合理解释，"
             "不得仅因没有查到支持该解释的记录就认定其不存在；结合其对定性的影响选择合适的结论强度，并在摘要中明确未核实事项。"
             "最终威胁判断和数据充分性由你负责。"
+            + VERDICT_STANDARD +
             "同时在 attack_chain 中按时序输出该威胁场景的完整行为/攻击链（通常 5-7 步，如初始进入→文件落地→进程执行→持久化驻留→外联通信→远控指令→横向/影响）："
             "已查证的环节标为 observed 并附证据短编号 refs；仅间接线索标为 inferred；未查到或未调查的环节标为 missing 且 refs 留空；"
             "若反证支持合法解释则标为 benign_explained 并附证据引用。"
@@ -588,6 +634,10 @@ class AssembledReportComposer:
             "规则：只修改与问题相关的单元，未涉及的单元原样保留；引用只能使用目录中的短编号或完整 ID；"
             "语义复核意见只是待核查意见，不是案件证据；必须依据实际查询结果独立核实，"
             "包括时间计算与适用范围，复核意见有误时不要照搬。"
+            "如果输入带有 verdict_review，它是对结论的复核意见，observed_data 是包括补查在内的全部记录："
+            "对照结论标准重新定等级，由你拍板；补查到了新内容就以新内容为准，"
+            "没有新内容时按现有记录够不够来定，不要两头折中。陈述、存疑和攻击链要与最终等级一致。"
+            + VERDICT_STANDARD +
             "你被明确允许修改、降低或完全放弃原有结论，包括改为 insufficient_evidence。"
             "只输出符合 InvestigationJudgment JSON Schema 的完整 JSON 对象：" + schema
         )
@@ -612,9 +662,11 @@ class AssembledReportComposer:
         issues: list[ReportValidationIssue],
         *,
         attempt: int,
+        verdict_review: VerdictReview | None = None,
     ) -> InvestigationJudgment:
         instruction = json.dumps({
-            "task": "修正结案判断中未通过接地校验的单元，输出完整 InvestigationJudgment",
+            "task": "修正结案判断中未通过校验的单元，输出完整 InvestigationJudgment"
+                    if verdict_review is None else "根据全部记录重新定结论，输出完整 InvestigationJudgment",
             "attempt": attempt,
             "previous_judgment": judgment.model_dump(mode="json"),
             "validation_issues": [
@@ -623,44 +675,47 @@ class AssembledReportComposer:
                 for issue in issues
             ],
             "citation_catalog": catalog.index(),
-            **({"observed_data": review_context(state, assemble_report_draft(state, judgment, catalog)[0])}
-               if any(issue.code == "semantic_unsupported_claim" for issue in issues) else {}),
+            **({"verdict_review": verdict_review.model_dump(mode="json"),
+                "observed_data": {key: value for key, value in review_context(
+                    state, assemble_report_draft(state, judgment, catalog)[0]).items() if key != "report"}}
+               if verdict_review is not None else {}),
         }, ensure_ascii=False)
         return self._generate(self.rejudge_system_prompt, instruction, call="rejudge_judgment")
 
-    def review_judgment(self, state: InvestigationState, draft: ReportDraft) -> list[ReportValidationIssue]:
-        messages = [{"role": "system", "content": REVIEW_INSTRUCTIONS},
-                    {"role": "user", "content": json.dumps(review_context(state, draft), ensure_ascii=False)}]
-        texts = supported_claim_texts(draft)
-        def invoke_review():
-            result = SemanticReview.model_validate(self.review_model.invoke(messages))
-            claims = [finding.claim for finding in result.findings]
-            if result.authorization_status == "unsupported":
-                claims.append(result.authorization_claim)
-            if any(not any(claim in text for text in texts) for claim in claims):
-                raise StructuredValidationError("核对意见必须逐字引用报告原文")
-            return result
-        value = invoke_llm(
-            invoke_review, messages=messages,
-            build_feedback=lambda _attempt, error: {"role": "user", "content":
-                "上次输出不符合 schema；请包含所有必填字段，unsupported 必须逐字引用报告。错误：" + str(error)[:800]},
-            on_attempt=lambda attempt: self.event_sink("model_input", "报告语义辅助核对输入", {
-                "phase": "judgment_report", "call": "semantic_review", "attempt": attempt}),
-            on_output=lambda _attempt, output: self.event_sink("model_output", "报告语义辅助核对输出", {
-                "phase": "judgment_report", "call": "semantic_review", "output": output.model_dump(mode="json")}),
-            on_failure=lambda attempt, error, kind: self.event_sink("model_output", "报告语义辅助核对调用未通过", {
-                "phase": "judgment_report", "call": "semantic_review", "attempt": attempt,
-                "error_type": type(error).__name__, "failure_kind": kind, "error_message": str(error)[:300]}),
-            parse_max_attempts=2,
-        )
-        findings = list(value.findings)
-        if value.authorization_status == "unsupported" and not any(
-                finding.claim == value.authorization_claim for finding in findings):
-            from .report_review import SemanticFinding
-            findings.append(SemanticFinding(claim=value.authorization_claim, reason=value.authorization_assessment))
-        return [ReportValidationIssue(code="semantic_unsupported_claim", location="semantic_review",
-                                      message=f"报告原文：{finding.claim}；核对意见：{finding.reason}")
-                for finding in findings]
+    def review_verdict(self, state: InvestigationState, draft: ReportDraft) -> VerdictReview | None:
+        return self._review(state, draft, self.verdict_review_model, VerdictReview,
+                            VERDICT_REVIEW_INSTRUCTIONS, call="verdict_review", label="结论复核")
+
+    def review_wording(self, state: InvestigationState, draft: ReportDraft) -> WordingReview | None:
+        return self._review(state, draft, self.wording_review_model, WordingReview,
+                            WORDING_REVIEW_INSTRUCTIONS, call="wording_review", label="句子核对")
+
+    def _review(self, state, draft, model, schema, instructions, *, call: str, label: str):
+        """审核自己出错时返回 None：重试过仍不行就不审这一项，不能让整个调查跟着中断。"""
+
+        details = {"phase": "judgment_report", "call": call}
+        try:
+            messages = [{"role": "system", "content": instructions},
+                        {"role": "user", "content": json.dumps(review_context(state, draft), ensure_ascii=False)}]
+            return invoke_llm(
+                lambda: schema.model_validate(model.invoke(messages)),
+                messages=messages,
+                build_feedback=lambda _attempt, error: {"role": "user", "content":
+                    "上次输出不符合 JSON Schema，请只输出完整 JSON。错误：" + str(error)[:800]},
+                on_attempt=lambda attempt: self.event_sink(
+                    "model_input", f"{label}输入", {**details, "attempt": attempt}),
+                on_output=lambda _attempt, output: self.event_sink(
+                    "model_output", f"{label}输出", {**details, "output": output.model_dump(mode="json")}),
+                on_failure=lambda attempt, error, kind: self.event_sink(
+                    "model_output", f"{label}调用未通过", {
+                        **details, "attempt": attempt, "error_type": type(error).__name__,
+                        "failure_kind": kind, "error_message": str(error)[:300]}),
+                parse_max_attempts=2,
+            )
+        except Exception as error:  # noqa: BLE001 - 审核是把关，不是单点故障
+            self.event_sink("repair", f"{label}没有完成，报告按现有内容继续", {
+                "node": "gate", "call": call, "error_type": type(error).__name__, "error_message": str(error)[:300]})
+            return None
 
     # -- legacy passthrough (degradation path) ---------------------------------
 
@@ -736,17 +791,35 @@ class AssembledReportComposer:
         )
 
 
+def _with_canonical_refs(judgment: InvestigationJudgment, catalog: PointerCatalog) -> InvestigationJudgment:
+    """补查会让短编号重新排号，旧报告里的短编号先换成完整编号，免得指到别的记录上。"""
+
+    def full(refs: list[str]) -> list[str]:
+        resolved, rejected = catalog.resolve(refs)
+        return [*resolved, *rejected]
+
+    return judgment.model_copy(update={
+        **{name: full(getattr(judgment, name)) for name in ("verdict_refs", "contradicting_refs", "confirmed_relations")},
+        **{name: [item.model_copy(update={"refs": full(item.refs)}) for item in getattr(judgment, name)]
+           for name in ("units", "attack_chain")},
+    })
+
+
 def publish_report_via_assembly(
     state: InvestigationState,
     composer: Any,
     *,
+    follow_up: Callable[[InvestigationState, str], int] | None = None,
     validator: ReportGroundingValidator | None = None,
     fallback_builder: DeterministicFallbackBuilder | None = None,
     publisher: ReportPublisher | None = None,
     tenant_id: str = "default",
     run_id: str = "primary",
 ) -> Any:
-    """Assembled pipeline: synthesize -> assemble -> review/repair -> publish.
+    """Assembled pipeline: synthesize -> assemble -> repair -> review -> publish.
+
+    ``follow_up(state, question)`` 就一个问题补查一轮，把结果写进台账并返回新增的查询次数。
+    结论有争议时最多补查一轮、重写一次，写完不再复审结论，次数有上限。
 
     Returns ``None`` when the judgment call exhausts its parse budget — the
     caller then falls back to the legacy compose/rejudge path, so this
@@ -846,45 +919,78 @@ def publish_report_via_assembly(
             emit_issues("backstop 后", issues, current)
         return current, issues
 
-    draft, issues = validate_and_backstop(draft)
     attempts = 0
-    while True:
-        reviewer = getattr(composer, "review_judgment", None)
-        if not issues and callable(reviewer):
-            issues = reviewer(state, draft)
-            if issues:
-                emit_issues("语义辅助核对", issues, draft)
-        if not issues or attempts >= state.budget.max_report_rejudgments:
-            break
-        attempts += 1
-        previous_codes = sorted({issue.code for issue in issues})
-        rejudge_started = time.perf_counter()
-        try:
-            judgment = composer.rejudge_judgment(state, judgment, catalog, issues, attempt=attempts)
-        except Exception as error:
-            event_sink("repair", "结案判断重判失败，转入兜底发布", {
+
+    def settle(judgment: InvestigationJudgment, draft: ReportDraft):
+        """引用和格式问题在共用的返工次数内修，修不好就带着问题返回。"""
+
+        nonlocal attempts
+        draft, issues = validate_and_backstop(draft)
+        while issues and attempts < state.budget.max_report_rejudgments:
+            attempts += 1
+            previous_codes = sorted({issue.code for issue in issues})
+            rejudge_started = time.perf_counter()
+            try:
+                judgment = composer.rejudge_judgment(state, judgment, catalog, issues, attempt=attempts)
+            except Exception as error:
+                event_sink("repair", "结案判断重判失败，转入兜底发布", {
+                    "node": "gate",
+                    "attempt": attempts,
+                    "error_type": type(error).__name__,
+                    "error_message": str(error)[:500],
+                    "issue_codes": previous_codes,
+                    "duration_ms": round((time.perf_counter() - rejudge_started) * 1000, 3),
+                })
+                break
+            draft, issues = validate_and_backstop(assemble_report_draft(state, judgment, catalog)[0])
+            event_sink("repair", f"第 {attempts} 次结案判断单元级重判完成", {
                 "node": "gate",
                 "attempt": attempts,
-                "error_type": type(error).__name__,
-                "error_message": str(error)[:500],
-                "issue_codes": previous_codes,
+                "previous_issue_codes": previous_codes,
+                "issue_codes": sorted({issue.code for issue in issues}),
+                "issue_locations": [issue.location for issue in issues],
+                "issue_detail": [
+                    {"code": issue.code, "location": issue.location, "invalid_refs": issue.invalid_refs}
+                    for issue in issues
+                ],
                 "duration_ms": round((time.perf_counter() - rejudge_started) * 1000, 3),
             })
-            break
-        draft, notes = assemble_report_draft(state, judgment, catalog)
-        draft, issues = validate_and_backstop(draft)
-        event_sink("repair", f"第 {attempts} 次结案判断单元级重判完成", {
-            "node": "gate",
-            "attempt": attempts,
-            "previous_issue_codes": previous_codes,
-            "issue_codes": sorted({issue.code for issue in issues}),
-            "issue_locations": [issue.location for issue in issues],
-            "issue_detail": [
-                {"code": issue.code, "location": issue.location, "invalid_refs": issue.invalid_refs}
-                for issue in issues
-            ],
-            "duration_ms": round((time.perf_counter() - rejudge_started) * 1000, 3),
-        })
+        return judgment, draft, issues
+
+    judgment, draft, issues = settle(judgment, draft)
+    if not issues and callable(getattr(composer, "review_verdict", None)):
+        # 结论多半没有争议，两项同时审能省下一半等待；有争议时句子要按新报告重核。
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            verdict_job = pool.submit(copy_context().run, composer.review_verdict, state, draft)
+            wording_job = pool.submit(copy_context().run, composer.review_wording, state, draft)
+            review, wording = verdict_job.result(), wording_job.result()
+        review = without_contradiction(review) if review is not None else None
+        if review is not None and disagrees(review, draft):
+            question = review.worth_querying.strip()
+            event_sink("gate", "结论还站不住，" + ("先补查再重定结论" if question else "按现有记录重定结论"), {
+                "node": "gate", "action": "verdict_disputed", "drafted": draft.verdict.level.value,
+                "suggested": review.level, "why": review.why, "question": question,
+            })
+            judgment = _with_canonical_refs(judgment, catalog)
+            if question and follow_up is not None and follow_up(state, question):
+                catalog = PointerCatalog.build(state)
+            try:
+                revised = composer.rejudge_judgment(
+                    state, judgment, catalog, [], attempt=attempts + 1, verdict_review=review)
+            except Exception as error:
+                event_sink("repair", "重定结论没有完成，沿用原报告", {
+                    "node": "gate", "error_type": type(error).__name__, "error_message": str(error)[:500]})
+            else:
+                attempts += 1
+                judgment, draft, issues = settle(revised, assemble_report_draft(state, revised, catalog)[0])
+                wording = composer.review_wording(state, draft) if not issues else None
+        if not issues and wording is not None and wording.edits:
+            draft, used = apply_wording(draft, wording.edits)
+            if used:
+                event_sink("repair", f"改正了报告里 {len(used)} 处写法", {
+                    "node": "gate", "action": "wording_fixed", "proposed": len(wording.edits),
+                    "edits": [edit.model_dump(mode="json") for edit in used],
+                })
     state.budget.report_rejudgments_used = attempts
 
     if not issues:

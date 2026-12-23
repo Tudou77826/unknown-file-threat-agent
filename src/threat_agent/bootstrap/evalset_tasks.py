@@ -104,6 +104,9 @@ def _spoken_and_seen(events: Path) -> tuple[str, str, str]:
         elif details.get("phase") == "judgment_report" and (details.get("output") or {}).get("verdict_level"):
             # 审核意见也记在这个阶段，只有带结论的才是报告
             report, drafted = _plain(details["output"]), str(details["output"]["verdict_level"])
+        elif details.get("action") == "wording_fixed":
+            for edit in details["edits"]:
+                report = report.replace(edit["claim"], edit["replacement"])
     return report, "\n".join(seen), drafted
 
 

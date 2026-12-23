@@ -23,6 +23,7 @@ from ...contracts import (
     ExtensionActivityQuery,
     FileActivitiesInput,
     FileActivityQuery,
+    FileContentsInput,
     GetRawRecordsInput,
     InvestigationToolLedger,
     InvestigationToolTrace,
@@ -78,6 +79,9 @@ _DOMAIN_TOOLS = {
     "query_authentication_activities": ("authentication", AuthenticationActivitiesInput),
     "query_extension_activities": ("extension", ExtensionActivitiesInput),
 }
+
+# 数据层约定的来源事件类型：文件内容快照与属性快照。
+FILE_CONTENT_EVENTS = ("file_content", "file_stat_snapshot")
 
 # The model occasionally emits the literal string "null" (or "none"/"") for an
 # optional filter it does not want to use. Downstream strong-typed filtering
@@ -415,6 +419,29 @@ class InvestigationToolGateway:
     def query_file_activities(self, raw, context, ledger):
         request = FileActivitiesInput.model_validate(raw)
         return self._query_domain("file", request, context, ledger)
+
+    def query_file_contents(self, raw, context, ledger):
+        """文件内容和属性由数据层以固定的来源事件类型提供，单独成工具，免得埋在扩展活动里没人查。"""
+
+        request = FileContentsInput.model_validate(raw)
+        wanted = set(request.paths)
+        result = self._query_domain("extension", ExtensionActivitiesInput(
+            host_refs=request.host_refs, limit=1000, source_event_types=list(FILE_CONTENT_EVENTS),
+        ), context, ledger)
+        kept = [item for item in result.activities
+                if not wanted or (item.extension.get("source_data") or {}).get("path") in wanted][:request.limit]
+        ids = {item.activity_id for item in kept}
+        boundary = result.execution_boundary
+        scope = boundary.applied_scope
+        return result.model_copy(update={
+            "activities": kept,
+            "evidence_references": [item for item in result.evidence_references if item.activity_ref in ids],
+            "execution_boundary": boundary.model_copy(update={
+                "returned_count": len(kept),
+                "applied_scope": scope.model_copy(update={
+                    "filters": {**scope.filters, **({"paths": sorted(wanted)} if wanted else {})}}),
+            }),
+        })
 
     def query_service_activities(self, raw, context, ledger):
         request = ServiceActivitiesInput.model_validate(raw)

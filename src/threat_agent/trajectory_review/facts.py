@@ -29,7 +29,7 @@ TOOL_LABELS = {
     "query_socket_activities": "查网络收发", "query_file_activities": "查文件变更",
     "query_service_activities": "查系统服务", "query_package_activities": "查软件包",
     "query_asset_activities": "查资产信息", "query_authentication_activities": "查登录",
-    "query_extension_activities": "查其他记录", "query_related_alerts": "查相关告警",
+    "query_file_contents": "读文件内容", "query_extension_activities": "查其他记录", "query_related_alerts": "查相关告警",
     "search_entities": "搜索实体", "explore_entity": "展开实体",
     "get_raw_records": "读原始记录", "calculate_activity_metrics": "做统计",
     "lookup_attack_technique": "查攻击技术库", "consult_judgment_experience": "查研判经验",
@@ -59,6 +59,11 @@ _ARGUMENT_LABELS = {
     "results": "结果只要",
 }
 
+_LEVEL_CLAIMS = {
+    "confirmed_malicious": "结论写的是“确认恶意”", "likely_malicious": "结论写的是“很可能恶意”",
+    "suspicious": "结论写的是“可疑”", "insufficient_evidence": "结论写的是“证据不足”",
+    "likely_benign": "结论写的是“很可能正常”", "benign": "结论写的是“确认正常”",
+}
 _VALUE_LABELS = {
     "process_tree": "谁启动了谁", "connection_pattern": "连接规律", "transfer_summary": "收发数据量",
     "file_change_summary": "文件变更汇总",
@@ -361,7 +366,7 @@ class _Builder:
         self.open_questions = [str(item) for item in output.get("unresolved_questions") or []]
         version = len(self.versions)
         self.add_step(
-            kind="report", title="写报告" if version == 1 else f"按审核意见改第 {version - 1} 次",
+            kind="report", title="写报告" if version == 1 else f"第 {version - 1} 次改报告",
             events=[event], version=version, verdict=str(output.get("verdict_level") or ""),
             summary=str(output.get("verdict_summary") or ""),
             statements=[str(unit.get("text") or "") for unit in output.get("units") or [] if unit.get("text")],
@@ -375,6 +380,28 @@ class _Builder:
             findings=[ReviewFinding(claim=claim, reason=reason,
                                     first_version=_first_version(claim, self.versions))
                       for claim, reason in findings],
+        )
+
+    def verdict_check(self, event: int) -> None:
+        self.add_step(kind="check", title="审结论：记录够不够", events=[event], passed=True)
+
+    def verdict_disputed(self, details: dict[str, Any]) -> None:
+        """复核不认同时，把刚才那一步改成没通过，并写明缺什么。"""
+
+        last = next((step for step in reversed(self.steps) if step.kind == "check"), None)
+        if last is None:
+            return
+        question = str(details.get("question") or "")
+        reason = str(details.get("why") or "") + (f" 还要查：{question}" if question else "")
+        last.passed = False
+        last.findings = [ReviewFinding(claim=_LEVEL_CLAIMS.get(str(details.get("drafted")), "报告结论"), reason=reason)]
+
+    def wording_fixed(self, event: int, edits: list[dict[str, Any]]) -> None:
+        self.add_step(
+            kind="check", title=f"改正 {len(edits)} 处写错的句子", events=[event], passed=True,
+            findings=[ReviewFinding(claim=str(edit.get("claim") or ""), reason=f"已改成“{edit.get('replacement') or ''}”",
+                                    first_version=_first_version(str(edit.get("claim") or ""), self.versions))
+                      for edit in edits],
         )
 
     # -- 记录的下落 --------------------------------------------------------
@@ -519,6 +546,12 @@ def build_facts(
                 else:
                     reason = str(details.get("error_message") or "").split("\nFor troubleshooting")[0].strip()
                     builder.check(event, [], note=reason or "审核没有返回可用结果")
+            elif details.get("call") == "verdict_review" and isinstance(output, dict):
+                builder.verdict_check(event)
+        elif details.get("action") == "verdict_disputed":
+            builder.verdict_disputed(details)
+        elif details.get("action") == "wording_fixed":
+            builder.wording_fixed(event, [edit for edit in details.get("edits") or [] if isinstance(edit, dict)])
         elif kind == "tool":
             builder.tool(event, details)
         elif kind in {"skill", "knowledge"} and details.get("tool_name"):

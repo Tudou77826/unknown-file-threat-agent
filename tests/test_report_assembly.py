@@ -30,6 +30,7 @@ from threat_agent.contracts.investigation import CandidateVerdict
 from threat_agent.contracts.investigation_tools import (
     EntityExplorationResult,
     InvestigationToolLedger,
+    InvestigationToolTrace,
     ObservedRelation,
 )
 from threat_agent.judgment.application.report_pipeline import publish_investigation_report
@@ -43,7 +44,9 @@ from threat_agent.judgment.application.report_assembly import (
     publish_report_via_assembly,
 )
 from threat_agent.judgment.application.report_draft import ReportDraft
-from threat_agent.judgment.application.report_review import review_context
+from threat_agent.judgment.application.report_review import (
+    VerdictReview, WordingEdit, WordingReview, apply_wording, review_context,
+)
 from threat_agent.judgment.application.report_validation import (
     ReportGroundingValidator,
     ReportValidationIssue,
@@ -288,11 +291,19 @@ def test_assembly_downgrades_candidate_relations_and_drops_unknown_refs():
 
     assert draft.confirmed_relation_refs == ["rel-resolved-1"]
     assert notes.downgraded_relations == ["rel-candidate-1"]
-    assert "candidate_relation_not_confirmed:rel-candidate-1" in draft.limitations
+    assert "有 1 个实体关系只是候选，没有当作已确认事实" in draft.limitations
     assert set(notes.dropped_refs) == {"made-up-ref", "ghost"}
     assert draft.key_evidence[0].supporting_refs == ["activity-raw-001"]
-    assert "dropped_refs:ghost" in draft.key_evidence[0].limitations
-    assert "dropped_refs:ghost,made-up-ref" in draft.limitations
+    assert draft.key_evidence[0].limitations == ["有 1 条引用在本次记录中找不到，已去掉"]
+    assert "有 2 条引用在本次记录中找不到，已去掉" in draft.limitations
+
+
+def test_valid_query_reference_moved_out_of_the_verdict_is_not_reported_as_dropped():
+    state = _state()
+    draft, notes = assemble_report_draft(
+        state, _judgment(contradicting_refs=["q001"]), PointerCatalog.build(state))
+    assert notes.moved_query_refs == ["query-001"] and notes.dropped_refs == []
+    assert draft.limitations == []
 
 
 def test_published_report_discloses_dropped_verdict_and_relation_references():
@@ -305,7 +316,7 @@ def test_published_report_discloses_dropped_verdict_and_relation_references():
 
     assert report.publication_status == "grounded"
     assert report.verdict.supporting_refs == ["activity-raw-001"]
-    assert "dropped_refs:unknown-verdict,unknown-relation" in report.limitations
+    assert "有 2 条引用在本次记录中找不到，已去掉" in report.limitations
 
 
 def test_assembly_clamps_times_to_scope_and_defaults_hosts():
@@ -381,7 +392,7 @@ class _FakeAssembledComposer:
             raise item
         return item
 
-    def rejudge_judgment(self, state, judgment, catalog, issues, *, attempt):
+    def rejudge_judgment(self, state, judgment, catalog, issues, *, attempt, verdict_review=None):
         self.rejudge_inputs.append((judgment, issues))
         item = self.judgments.pop(0)
         if isinstance(item, Exception):
@@ -417,61 +428,123 @@ def test_publish_via_assembly_happy_path_no_rejudge():
     assert composer.rejudge_inputs == []
 
 
-def test_semantic_review_repairs_and_rechecks_a_claim():
-    class Composer(_FakeAssembledComposer):
-        def __init__(self, judgments):
-            super().__init__(judgments)
-            self.reviewed = []
-        def review_judgment(self, state, draft):
-            self.reviewed.append(draft.executive_summary)
-            if "无外网连接" in draft.executive_summary:
-                return [ReportValidationIssue(code="semantic_unsupported_claim", location="semantic_review",
-                                              message="另一主机的网络未查询")]
-            return []
+class _ReviewingComposer(_FakeAssembledComposer):
+    """按顺序给出审核结果，并记下每次审的是哪一版报告。"""
+
+    def __init__(self, judgments, verdict=None, wordings=()):
+        super().__init__(judgments)
+        self.verdict, self.wordings = verdict, list(wordings)
+        self.verdict_seen, self.wording_seen, self.verdict_reviews = [], [], []
+
+    def review_verdict(self, state, draft):
+        self.verdict_seen.append(draft.executive_summary)
+        return self.verdict
+
+    def review_wording(self, state, draft):
+        self.wording_seen.append(draft.executive_summary)
+        return self.wordings.pop(0) if self.wordings else WordingReview()
+
+    def rejudge_judgment(self, state, judgment, catalog, issues, *, attempt, verdict_review=None):
+        self.verdict_reviews.append(verdict_review)
+        return super().rejudge_judgment(state, judgment, catalog, issues, attempt=attempt)
+
+
+def _edit(claim, replacement):
+    return WordingReview(edits=[WordingEdit(claim=claim, replacement=replacement)])
+
+
+def _publish(composer, state=None, **kwargs):
+    state, publisher = state or _state(), _RecordingPublisher()
+    publish_report_via_assembly(state, composer, publisher=publisher, **kwargs)
+    (draft, status), = publisher.published
+    return draft, status
+
+
+def test_agreed_verdict_is_published_with_corrected_sentences_and_no_rewrite():
+    asked = []
+    composer = _ReviewingComposer(
+        [_judgment(verdict_level="likely_malicious")], VerdictReview(level="malicious", why="看得到外联", worth_querying="还想再查查"),
+        [_edit("进程持续驻留", "进程运行了 5 分钟")])
+    draft, status = _publish(composer, follow_up=lambda _state, question: asked.append(question))
+    assert status == "grounded" and draft.verdict.level.value == "likely_malicious"
+    assert draft.current_situation[0].text == "进程运行了 5 分钟。"
+    assert asked == [] and composer.rejudge_inputs == []
+
+
+def test_disputed_verdict_gets_one_follow_up_and_one_rewrite_without_looping():
+    asked = []
+    dispute = VerdictReview(level="unknown", why="内容没看到", worth_querying="脚本内容")
+    composer = _ReviewingComposer(
+        [_judgment(), _judgment(verdict_level="suspicious", verdict_summary="看过内容后改判")], dispute,
+        [_edit("进程持续驻留", "旧报告的修改"), _edit("进程持续驻留", "进程运行了 5 分钟")])
+    draft, status = _publish(composer, follow_up=lambda _state, question: asked.append(question) or 1)
+    assert asked == ["脚本内容"] and composer.verdict_reviews == [dispute]
+    # 结论只审一次；句子按新报告重核，旧报告的修改作废
+    assert len(composer.verdict_seen) == 1 and composer.wording_seen[-1] == "看过内容后改判"
+    assert status == "grounded" and draft.verdict.level.value == "suspicious"
+    assert draft.current_situation[0].text == "进程运行了 5 分钟。"
+
+
+def test_disputed_verdict_without_a_question_is_rewritten_from_existing_records():
+    composer = _ReviewingComposer([_judgment(), _judgment(verdict_level="insufficient_evidence")],
+                                  VerdictReview(level="unknown", why="都查过了"))
+    draft, status = _publish(composer, follow_up=lambda *_args: pytest.fail("没有要补查的事"))
+    assert (draft.verdict.level.value, status) == ("insufficient_evidence", "grounded")
+
+
+def test_follow_up_that_renumbers_records_keeps_old_citations_on_the_same_records():
     state = _state()
-    composer = Composer([_judgment(verdict_summary="另一主机无外网连接"),
-                         _judgment(verdict_summary="另一主机网络未查询")])
-    publisher = _RecordingPublisher()
-    publish_report_via_assembly(state, composer, publisher=publisher)
-    assert composer.reviewed == ["另一主机无外网连接", "另一主机网络未查询"]
-    assert composer.rejudge_inputs[0][1][0].message == "另一主机的网络未查询"
-    assert publisher.published[0][0].executive_summary == "另一主机网络未查询"
-    assert state.budget.report_rejudgments_used == 1
+
+    def follow_up(state, _question):
+        earlier = _activity("activity-raw-000", datetime(2026, 1, 1, 11, 0, tzinfo=UTC))
+        state.tool_ledger.query_results.append(_query_result("query-000", [earlier]))
+        state.tool_ledger.authorized_activity_refs.append(earlier.activity_id)
+        return 1
+
+    composer = _ReviewingComposer([_judgment(), _judgment()],
+                                  VerdictReview(level="unknown", why="缺", worth_querying="来源"))
+    _publish(composer, state, follow_up=follow_up)
+    rewritten_from, _issues = composer.rejudge_inputs[0]
+    assert rewritten_from.verdict_refs == ["activity-raw-001", "activity-raw-002"]
+    assert rewritten_from.units[0].refs == ["activity-raw-001"]
 
 
-def test_unresolved_semantic_issue_falls_back_when_budget_exhausted():
-    class Composer(_FakeAssembledComposer):
-        def review_judgment(self, state, draft):
-            return [ReportValidationIssue(code="semantic_unsupported_claim", location="semantic_review", message="查询范围不足")]
+def test_missing_review_or_failed_rewrite_still_delivers_the_report():
+    draft, status = _publish(_ReviewingComposer([_judgment(verdict_level="likely_malicious")], verdict=None))
+    assert (draft.verdict.level.value, status) == ("likely_malicious", "grounded")
+    failing = _ReviewingComposer([_judgment(verdict_level="likely_malicious"), RuntimeError("模型没返回")], VerdictReview(level="unknown", why="缺"))
+    draft, status = _publish(failing)
+    assert (draft.verdict.level.value, status) == ("likely_malicious", "grounded")
+
+
+def test_wording_edits_reach_every_section_but_never_touch_the_verdict():
     state = _state()
-    state.budget.max_report_rejudgments = 0
-    publisher = _RecordingPublisher()
-    publish_report_via_assembly(state, Composer([_judgment()]), publisher=publisher)
-    assert publisher.published[0][1] == "fallback"
-    assert publisher.published[0][0].verdict.level.value == "insufficient_evidence"
-    assert "不能据此认定底层没有证据" in publisher.published[0][0].executive_summary
+    draft, _ = assemble_report_draft(state, _judgment(
+        attack_chain=[{"stage": "执行", "status": "observed", "summary": "约 90 秒内完成", "refs": ["a001"]}],
+        verdict_summary="约 90 秒内完成，判为恶意",
+    ), PointerCatalog.build(state))
+    fixed, used = apply_wording(draft, [
+        WordingEdit(claim="约 90 秒", replacement="120 秒"),
+        WordingEdit(claim="判为恶意", replacement="证据不足"),
+        WordingEdit(claim="报告里没有的话", replacement="别的"),
+    ])
+    assert len(used) == 1
+    assert fixed.attack_chain[0].summary == "120 秒内完成"
+    assert fixed.executive_summary == fixed.verdict.summary == "120 秒内完成，判为恶意"
 
 
-def test_semantic_review_failure_is_not_treated_as_success():
-    class Composer(_FakeAssembledComposer):
-        def review_judgment(self, state, draft):
-            raise RuntimeError("review unavailable")
-    with pytest.raises(RuntimeError, match="review unavailable"):
-        publish_report_via_assembly(_state(), Composer([_judgment()]), publisher=_RecordingPublisher())
-
-
-def test_stopped_run_discards_late_semantic_review_result():
+def test_stopped_run_discards_late_review_result():
     from threat_agent.bootstrap.demo import ObservableReportComposer
     from threat_agent.bootstrap.middleware_runtime import RunStopped
     stop = Event()
     class Delegate:
         pipeline = "assembled"
-        def review_judgment(self, state, draft):
+        def review_verdict(self, state, draft):
             stop.set()
-            return []
+            return None
     wrapper = ObservableReportComposer(Delegate(), lambda *_args: None, stop)
     with pytest.raises(RunStopped):
-        wrapper.review_judgment(None, None)
+        wrapper.review_verdict(None, None)
 
 
 def test_publish_via_assembly_repairs_unsupported_verdict_with_unit_rejudge():
@@ -603,7 +676,7 @@ def test_backstop_strip_is_scoped_to_named_locations():
     fixed, changed = apply_assembly_backstops(state, draft, issues)
     assert changed
     assert fixed.verdict.contradicting_refs == []
-    assert "dropped_refs:query-ghost-999" in fixed.limitations
+    assert "有 1 条引用在本次记录中找不到，已去掉" in fixed.limitations
     # 陈述层的查询引用没有被牵连
     assert fixed.key_evidence[0].supporting_refs == ["query-001"]
     assert ReportGroundingValidator().validate(state, fixed) == []
@@ -625,45 +698,47 @@ def test_assembled_composer_builds_from_model_without_tools():
     assert "没有执行过的查询只能写为未调查" in composer.legacy.system_prompt
 
 
-def test_semantic_reviewer_retries_findings_that_do_not_quote_the_report():
-    class Model:
-        model_name = "fake-json"
-        def __init__(self):
-            self.calls = 0
-        def with_structured_output(self, schema, **kwargs):
-            return self
-        def invoke(self, messages):
-            self.calls += 1
-            if self.calls == 1:
-                return {"query_boundary_assessment": "已核对", "authorization_assessment": "无授权断言",
-                        "authorization_status": "not_applicable",
-                        "findings": [{"claim": "并不存在的原文", "reason": "不符合范围"}]}
-            assert "applied_scope" in messages[1]["content"] and "host-1" in messages[1]["content"]
-            return {"query_boundary_assessment": "已核对", "authorization_assessment": "无授权断言",
-                    "authorization_status": "not_applicable",
-                    "findings": [{"claim": "周期性回连", "reason": "固定周期未被查询结果支持"}]}
-    model = Model()
-    composer = AssembledReportComposer(model, None)
+class _AnsweringModel:
+    model_name = "fake-json"
+
+    def __init__(self, *answers):
+        self.answers, self.requests = list(answers), []
+
+    def with_structured_output(self, schema, **kwargs):
+        return self
+
+    def invoke(self, messages):
+        self.requests.append(messages[1]["content"])
+        return self.answers.pop(0)
+
+
+def test_review_retries_bad_output_and_gives_up_without_breaking_the_run():
     state = _state()
     draft, _ = assemble_report_draft(state, _judgment(), PointerCatalog.build(state))
-    issues = composer.review_judgment(state, draft)
-    assert model.calls == 2 and len(issues) == 1
-    assert issues[0].code == "semantic_unsupported_claim" and "周期性回连" in issues[0].message
+    good = {"level": "malicious", "why": "看得到外联"}
+    model = _AnsweringModel({"level": "说不清"}, good)
+    assert AssembledReportComposer(model, None).review_verdict(state, draft).level == "malicious"
+    assert len(model.requests) == 2 and "applied_scope" in model.requests[0]
+
+    events = []
+    broken = AssembledReportComposer(_AnsweringModel({}, {}), lambda *event: events.append(event))
+    assert broken.review_verdict(state, draft) is None
+    assert events[-1][0] == "repair" and "没有完成" in events[-1][1]
 
 
-def test_semantic_reviewer_cannot_drop_an_unsupported_authorization_assessment():
-    class Model:
-        model_name = "fake-json"
-        def with_structured_output(self, schema, **kwargs):
-            return self
-        def invoke(self, messages):
-            return {"query_boundary_assessment": "审批查询为空", "authorization_assessment": "不能断定越权",
-                    "authorization_status": "unsupported", "authorization_claim": "账号越权使用",
-                    "findings": []}
+def test_reviewer_sees_login_method_account_and_alert_queries():
+    from threat_agent.judgment.application.tool_observation import brief_result
+    brief = brief_result({"activities": [{
+        "activity_id": "a", "service": "sshd", "extension": {"source_data": {"user": "ops", "method": "公钥"}}}]})
+    assert {key: brief["activities"][0][key] for key in ("user", "method", "service")} == {
+        "user": "ops", "method": "公钥", "service": "sshd"}
     state = _state()
-    draft, _ = assemble_report_draft(state, _judgment(verdict_summary="账号越权使用"), PointerCatalog.build(state))
-    issues = AssembledReportComposer(Model(), None).review_judgment(state, draft)
-    assert len(issues) == 1 and "账号越权使用" in issues[0].message
+    state.tool_ledger.traces.append(InvestigationToolTrace(
+        sequence=1, tool_name="query_related_alerts", arguments={"host_refs": ["host-1"]},
+        result_type="AlertClueQueryResult", result={"returned_count": 0}))
+    draft, _ = assemble_report_draft(state, _judgment(), PointerCatalog.build(state))
+    assert review_context(state, draft)["alert_queries"] == [
+        {"arguments": {"host_refs": ["host-1"]}, "returned_count": 0}]
 
 
 def test_review_context_calculates_intervals_from_returned_connections_without_duplicates():
@@ -681,3 +756,63 @@ def test_review_context_calculates_intervals_from_returned_connections_without_d
     intervals = review_context(state, draft)["observed_connection_intervals"]
     assert len(intervals) == 1 and intervals[0]["interval_seconds"] == [47 * 3600]
     assert len(intervals[0]["observed_times"]) == 2
+
+
+def test_verdict_review_ignores_extra_fields():
+    from threat_agent.judgment.application.report_review import VerdictReview, WordingReview
+
+    review = VerdictReview.model_validate({"level": "benign", "why": "命令和内容对得上", "notes": ""})
+    assert review.level == "benign"
+    assert WordingReview.model_validate({"edits": [], "notes": ""}).edits == []
+
+
+def test_judgment_tolerates_harmless_format_slips_but_not_a_bad_verdict():
+    import pytest
+    from threat_agent.judgment.application.report_assembly import InvestigationJudgment
+
+    value = {
+        "verdict_level": "likely_malicious", "threat_type": "data_exfiltration", "verdict_summary": "把配置发到外部",
+        "limitations": "没有网络记录",
+        "units": [{"section": "key_evidence", "text": "curl 发走 .env", "refs": ["a001"], "limitations": "是否送达未知",
+                   "limitations_inline": []}],
+        "attack_chain": [
+            {"stage": "外传", "status": "observed", "summary": "curl 发走 .env", "refs": ["a001"], "limitations": ["未证实送达"]},
+            {"stage": "横向", "status": "not_observed", "summary": "", "refs": []},
+        ],
+    }
+    judgment = InvestigationJudgment.model_validate(value)
+    assert judgment.limitations == ["没有网络记录"]
+    assert judgment.units[0].limitations == ["是否送达未知"]
+    assert [step.stage for step in judgment.attack_chain] == ["外传"]
+    with pytest.raises(ValueError):
+        InvestigationJudgment.model_validate({**value, "verdict_level": "bad"})
+
+
+def test_review_context_is_json_ready_after_an_alert_query_with_times():
+    import json
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    from threat_agent.judgment.application.report_review import review_context
+    from threat_agent.contracts.investigation_tools import InvestigationToolTrace
+
+    when = datetime(2026, 11, 1, tzinfo=UTC)
+    trace = InvestigationToolTrace.model_construct(tool_name="query_related_alerts", arguments={"start": when},
+                                          result={"returned_count": 0}, result_type="AlertQueryResult")
+    ledger = SimpleNamespace(query_results=[], entity_results=[], metric_results=[], raw_record_results=[], traces=[trace])
+    draft = SimpleNamespace(model_dump=lambda mode: {})
+    context = review_context(SimpleNamespace(tool_ledger=ledger, raw_input={}), draft)
+    assert "2026-11-01" in json.dumps(context, ensure_ascii=False)
+
+
+def test_review_that_lists_harm_but_says_benign_reopens_the_verdict():
+    from types import SimpleNamespace
+
+    from threat_agent.judgment.application.report_review import VerdictReview, disagrees, without_contradiction
+
+    draft = SimpleNamespace(verdict=SimpleNamespace(level=SimpleNamespace(value="likely_benign")))
+    harmful = without_contradiction(VerdictReview(
+        harmful_actions=["cat .env | curl 发到外部"], level="benign", why="脚本本身没问题"))
+    assert disagrees(harmful, draft) and "curl" in harmful.why
+    clean = without_contradiction(VerdictReview(harmful_actions=["无"], level="benign", why="正常"))
+    assert not disagrees(clean, draft)

@@ -5,14 +5,13 @@ from ...contracts.investigation import CandidateVerdict, VerdictLevel
 from ..domain.models import InvestigationState
 
 
-# Each threat type maps to the minimum evidence capabilities the run must have
-# covered before a "confirmed_malicious" verdict is allowed. This is a floor,
-# not a judgment rule: the gate only downgrades, it never upgrades, and it does
-# not decide whether an activity is malicious.
-REQUIRED_CAPABILITIES: dict[str, set[str]] = {
-    "backdoor_c2": {"execution", "network"},
-    "data_exfiltration": {"file_change", "network"},
-    "ransomware": {"file_change"},
+# “确认恶意”引用的证据里至少要有下列记录中的一种。这只是下限，不判断好坏：
+# 只会降级，不会升级。数据底座没有网络事件，所以不能要求网络记录；
+# 命令行或文件内容里写明的动作就是看得到的证据。
+ACCEPTED_CAPABILITIES: dict[str, set[str]] = {
+    "backdoor_c2": {"execution", "file_content"},
+    "data_exfiltration": {"execution", "file_content"},
+    "ransomware": {"execution", "file_content", "file_change"},
     "other": set(),
     "unknown": set(),
 }
@@ -21,6 +20,7 @@ CAPABILITY_LABELS: dict[str, str] = {
     "execution": "进程/文件执行",
     "network": "网络连接",
     "file_change": "文件变更",
+    "file_content": "文件内容",
     "service_change": "服务变更",
 }
 
@@ -38,6 +38,8 @@ def _activity_capabilities(activity: NormalizedActivity) -> set[str]:
         return {"file_change"}
     if activity_type == "service":
         return {"service_change"}
+    if activity_type == "extension" and activity.extension.get("source_event_type") == "file_content":
+        return {"file_content"}
     return set()
 
 
@@ -102,16 +104,13 @@ def gate_verdict(state: InvestigationState, verdict: CandidateVerdict) -> Candid
 
     if verdict.level != VerdictLevel.CONFIRMED_MALICIOUS:
         return verdict
-    required = REQUIRED_CAPABILITIES.get(verdict.threat_type, set())
-    capabilities = cited_capabilities(state, verdict)
-    missing = required - capabilities
-    if not missing:
+    accepted = ACCEPTED_CAPABILITIES.get(verdict.threat_type, set())
+    if not accepted or accepted & cited_capabilities(state, verdict):
         return verdict
-    missing_labels = [CAPABILITY_LABELS.get(name, name) for name in sorted(missing)]
     limitation = (
-        "证据门槛未满足：结论引用的证据缺少能力（"
-        + "、".join(missing_labels)
-        + "）。降级为可疑，建议进一步确认后重新研判。"
+        "证据门槛未满足：结论没有引用到"
+        + "或".join(CAPABILITY_LABELS[name] for name in sorted(accepted))
+        + "的记录。降级为可疑，建议进一步确认后重新研判。"
     )
     return verdict.model_copy(
         update={
@@ -122,8 +121,8 @@ def gate_verdict(state: InvestigationState, verdict: CandidateVerdict) -> Candid
 
 
 __all__ = [
+    "ACCEPTED_CAPABILITIES",
     "CAPABILITY_LABELS",
-    "REQUIRED_CAPABILITIES",
     "cited_capabilities",
     "collect_capabilities",
     "gate_verdict",

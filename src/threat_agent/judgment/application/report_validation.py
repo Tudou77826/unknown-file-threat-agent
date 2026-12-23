@@ -26,7 +26,6 @@ ReportValidationIssueCode = Literal[
     "host_assertion_unverified",
     "time_assertion_out_of_scope",
     "relation_not_confirmed",
-    "semantic_unsupported_claim",
 ]
 
 

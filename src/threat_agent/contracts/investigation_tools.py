@@ -129,6 +129,14 @@ class ExtensionActivitiesInput(DomainActivityQueryInput):
     )
 
 
+class FileContentsInput(StrictModel):
+    """读取已采集的文件内容与权限属性。"""
+
+    host_refs: list[str] = Field(default_factory=list, description="按主机引用过滤")
+    paths: list[str] = Field(default_factory=list, description="文件完整路径；省略则返回所查主机上全部已采集的文件内容")
+    limit: int = Field(default=50, ge=1, le=200, description="返回条数上限")
+
+
 class ExploreEntityInput(StrictModel):
     entity_ref: str = Field(min_length=1)
     include: list[Literal["identity", "relations", "timeline"]] = Field(

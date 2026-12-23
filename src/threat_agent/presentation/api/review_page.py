@@ -232,13 +232,13 @@ class _Page:
         return "".join(parts)
 
     def _findings(self, step: dict[str, Any]) -> str:
-        rows = []
+        rows, says = [], "" if step["passed"] else "审核说："  # 通过的步骤里只有已经改好的句子
         for item in step["findings"]:
             origin = ""
             if item["first_version"]:
                 origin = f"<small>这句话第 {item['first_version']} 版报告里就有。</small>"
             claim = f"报告写的：“{escape(item['claim'])}”<br>" if item["claim"] else ""
-            rows.append(f"<div class='rv-back'>{claim}审核说：{escape(item['reason'])}{origin}</div>")
+            rows.append(f"<div class='rv-back'>{claim}{says}{escape(item['reason'])}{origin}</div>")
         return "".join(rows)
 
     def _raw(self, step: dict[str, Any], skip_findings: bool = False) -> str:
@@ -339,9 +339,9 @@ class _Page:
             html += self._query_rows(step)
         elif step["verdict"]:
             html += f"<p>结论：{_verdict(step['verdict'])}</p>"
-        elif step["passed"]:
+        elif step["passed"] and not step["findings"]:
             html += "<p>通过。</p>"
-        if any(call["error"] for call in step["calls"]) or step["findings"] or step["note"]:
+        if any(call["error"] for call in step["calls"]) or step["findings"] and not step["passed"] or step["note"]:
             tone = "warn"
         parts, again = [], 0
         for why, refs, _hidden in self._missed(step):
@@ -390,7 +390,7 @@ class _Page:
                         if call["repeats"] not in {None, ref}}
             for earlier, title in repeated.items():
                 wasted.append((f"{name}又{escape(title)}，和{escape(self._step_name(earlier))}的结果一样。", ref))
-            if step["findings"]:
+            if step["findings"] and not step["passed"]:
                 first = step["findings"][0]
                 claim = first["claim"].rstrip("。") if len(first["claim"]) <= 36 else first["claim"][:36] + "…"
                 what = f"审核认为“{escape(claim)}”站不住" if claim else "报告没有通过"

@@ -12,6 +12,7 @@ def publish_investigation_report(
     coordinator=None,
     fallback_builder=None,
     publisher=None,
+    follow_up=None,
     tenant_id: str = "default",
     run_id: str = "primary",
 ):
@@ -50,6 +51,7 @@ def publish_investigation_report(
             validator=validator,
             fallback_builder=fallback_builder,
             publisher=publisher,
+            follow_up=follow_up,
             tenant_id=tenant_id,
             run_id=run_id,
         )
