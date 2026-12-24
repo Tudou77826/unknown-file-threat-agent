@@ -49,14 +49,10 @@ class ResponseBudgetSettings(FrozenSettings):
 
 
 class KnowledgeSettings(FrozenSettings):
-    """知识能力运行面配置（管理面首期形态）：供应方适配器选择、参考适配器
-    档位与超时。Agent 运行中不可修改；检索参数类配置属于后续管理面需求。
+    """files：ATT&CK 手法读离线语料，其余几类读 corpora/knowledge 里自己写的条目。
+    null：不用知识库。"""
 
-    adapter=attack（Feature 18）：ATT&CK 文件语料供应方接管 attack_technique
-    源，语料由 scripts/build_attack_corpus.py 离线构建，运行时零网络零 LLM。"""
-
-    adapter: Literal["null", "reference", "attack"] = "null"
-    reference_profile: Literal["standard", "alternate"] = "standard"
+    adapter: Literal["null", "files"] = "files"
     attack_corpus_path: Path = DEFAULT_ATTACK_CORPUS_PATH
     timeout_seconds: float = Field(default=10.0, gt=0, le=300)
 
@@ -313,8 +309,8 @@ class AppSettings(FrozenSettings):
                 max_iterations=get("RESPONSE_MAX_ITERATIONS", 3)
             ),
             knowledge=KnowledgeSettings(
-                adapter=get("KNOWLEDGE_ADAPTER", "null"),
-                reference_profile=get("KNOWLEDGE_REFERENCE_PROFILE", "standard"),
+                # attack 是 files 以前的名字
+                adapter={"attack": "files"}.get(name := get("KNOWLEDGE_ADAPTER", "files"), name),
                 attack_corpus_path=path("KNOWLEDGE_ATTACK_CORPUS", DEFAULT_ATTACK_CORPUS_PATH),
                 timeout_seconds=get("KNOWLEDGE_TIMEOUT_SECONDS", 10.0),
             ),
@@ -530,7 +526,6 @@ def format_effective_settings(settings: AppSettings) -> str:
         "[知识] "
         + "  ".join([
             mark("adapter", settings.knowledge.adapter, defaults.knowledge.adapter),
-            mark("profile", settings.knowledge.reference_profile, defaults.knowledge.reference_profile),
             mark("timeout", f"{settings.knowledge.timeout_seconds:g}s", f"{defaults.knowledge.timeout_seconds:g}s"),
         ]),
         "[数据] "

@@ -13,6 +13,7 @@ import ast
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from threat_agent.bootstrap.demo import build_knowledge_service
 from threat_agent.bootstrap.settings import AppSettings
@@ -31,11 +32,12 @@ from threat_agent.judgment.application.investigation_prompt import PLANNER_SYSTE
 from middleware_harness import scripted_runner
 from threat_agent.judgment.application.report_draft import ReportDraft
 from threat_agent.judgment.application.report_validation import ReportGroundingValidator
+from reference_knowledge import ReferenceKnowledgeAdapter
 from threat_agent.knowledge import (
     NullKnowledgeSupplier,
-    ReferenceKnowledgeAdapter,
     SecurityKnowledgeService,
 )
+from threat_agent.knowledge.adapters.routing import RoutingSupplier
 from threat_agent.shared.execution import ExecutionContext, bind_execution_context
 
 SRC_ROOT = Path(__file__).resolve().parents[1] / "src" / "threat_agent"
@@ -210,19 +212,9 @@ def test_rk_03_disposal_presents_all_sources_and_keeps_constraints(execution):
 # -- RK-04 更换供应方不触及业务面 ---------------------------------------------
 
 
-def test_rk_04_supplier_swap_via_config_only(execution):
-    standard = build_knowledge_service(
-        AppSettings.load(
-            environ={"KNOWLEDGE_ADAPTER": "reference", "KNOWLEDGE_REFERENCE_PROFILE": "standard"},
-            env_file=Path("__no_such_env_file__"),
-        )
-    )
-    alternate = build_knowledge_service(
-        AppSettings.load(
-            environ={"KNOWLEDGE_ADAPTER": "reference", "KNOWLEDGE_REFERENCE_PROFILE": "alternate"},
-            env_file=Path("__no_such_env_file__"),
-        )
-    )
+def test_rk_04_supplier_swap_leaves_the_business_side_alone(execution):
+    standard = SecurityKnowledgeService(ReferenceKnowledgeAdapter(profile="standard"))
+    alternate = SecurityKnowledgeService(ReferenceKnowledgeAdapter(profile="alternate"))
     request = KnowledgeConsultation(
         scene="response_advisory",
         intent="response_policy_reference",
@@ -367,21 +359,18 @@ def test_rk_07_any_knowledge_failure_never_blocks_the_core_flow(execution):
 
 
 def test_rk_08_supplier_selection_is_config_only():
-    null_default = build_knowledge_service(
-        AppSettings.load(environ={}, env_file=Path("__no_such_env_file__"))
-    )
-    assert isinstance(null_default.adapter, NullKnowledgeSupplier)
-    reference = build_knowledge_service(
-        AppSettings.load(
-            environ={"KNOWLEDGE_ADAPTER": "reference"},
-            env_file=Path("__no_such_env_file__"),
-        )
-    )
-    assert isinstance(reference.adapter, ReferenceKnowledgeAdapter)
+    def load(**environ):
+        return AppSettings.load(environ=environ, env_file=Path("__no_such_env_file__"))
+
+    assert isinstance(build_knowledge_service(load(KNOWLEDGE_ADAPTER="null")).adapter, NullKnowledgeSupplier)
+    assert isinstance(build_knowledge_service(load()).adapter, RoutingSupplier)
+    assert load(KNOWLEDGE_ADAPTER="attack") == load()  # 以前的名字照样能用
+    with pytest.raises(ValidationError):
+        load(KNOWLEDGE_ADAPTER="reference")  # 编的演示知识不能再用到正式调查里
     # 配置对象不可变：运行中没有可篡改的配置面
     settings = AppSettings.load(environ={}, env_file=Path("__no_such_env_file__"))
     with pytest.raises(Exception):
-        settings.knowledge.adapter = "reference"  # type: ignore[misc]
+        settings.knowledge.adapter = "null"  # type: ignore[misc]
 
 
 # -- RK-09 行为可控的参考适配器 -----------------------------------------------

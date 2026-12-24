@@ -1,4 +1,6 @@
-"""RK-09 reference adapter: an in-memory fixed corpus, behavior-controllable.
+"""测试用的假知识库，内容都是编的，正式调查不会用到。
+
+RK-09 reference adapter: an in-memory fixed corpus, behavior-controllable.
 
 It stands in for a real RAG supplier so that RK-02..RK-07 can be executed
 without one. Behaviors that matter for acceptance are injectable per source
@@ -14,8 +16,8 @@ from __future__ import annotations
 import re
 from typing import Any, Literal
 
-from ...contracts import KnowledgeSourceCategory
-from ..ports.supplier_retrieval import (
+from threat_agent.contracts import KnowledgeSourceCategory
+from threat_agent.knowledge.ports.supplier_retrieval import (
     SupplierItem,
     SupplierRetrievalRequest,
     SupplierSourceOutcome,

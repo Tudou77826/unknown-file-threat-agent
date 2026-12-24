@@ -706,7 +706,7 @@ def build_approval_service(settings: AppSettings, run_service: RunService) -> Ap
 def build_knowledge_overview(settings: AppSettings) -> dict[str, Any]:
     """Operator-facing knowledge surface: adapter config plus supplier catalog.
 
-    The intranet RAG replaces the reference adapter behind the same port
+    An intranet RAG can replace the local files behind the same port
     (SupplierRetrievalPort) — this overview and every page reading it stay
     unchanged."""
 
@@ -721,7 +721,6 @@ def build_knowledge_overview(settings: AppSettings) -> dict[str, Any]:
     knowledge = settings.knowledge
     return {
         "adapter": knowledge.adapter,
-        "profile": knowledge.reference_profile if knowledge.adapter == "reference" else None,
         "timeout_seconds": knowledge.timeout_seconds,
         "catalog": catalog,
     }

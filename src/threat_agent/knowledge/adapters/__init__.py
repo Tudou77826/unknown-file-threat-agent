@@ -1,13 +1,13 @@
 from .attack_corpus import AttackCorpusRecord, AttackCorpusSupplier, records_from_stix_bundle
 from .null_supplier import NullKnowledgeSupplier
-from .reference_retriever import ReferenceKnowledgeAdapter
+from .local_files import LocalKnowledgeSupplier
 from .routing import RoutingSupplier
 
 __all__ = [
     "AttackCorpusRecord",
     "AttackCorpusSupplier",
+    "LocalKnowledgeSupplier",
     "NullKnowledgeSupplier",
-    "ReferenceKnowledgeAdapter",
     "RoutingSupplier",
     "records_from_stix_bundle",
 ]

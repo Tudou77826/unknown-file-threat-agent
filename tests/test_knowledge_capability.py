@@ -14,9 +14,9 @@ from threat_agent.contracts import (
     KnowledgeConsultationContext,
     KnowledgeItem,
 )
+from reference_knowledge import ReferenceKnowledgeAdapter
 from threat_agent.knowledge import (
     NullKnowledgeSupplier,
-    ReferenceKnowledgeAdapter,
     SecurityKnowledgeService,
     UnsupportedKnowledgeRequestError,
 )

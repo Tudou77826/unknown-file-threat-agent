@@ -42,13 +42,13 @@ def _read(path: Path) -> Any:
 
 
 def flatten_catalog(catalog: dict[str, Any] | None) -> dict[str, dict[str, str]]:
-    """知识目录摊平成 编号 → 标题、摘要、分类；演练样本和受限条目不参与。"""
+    """知识目录摊平成 编号 → 标题、摘要、分类；受限条目不参与。"""
 
     return {
         str(item["knowledge_id"]): {"title": str(item.get("title") or ""), "summary": str(item.get("summary") or ""),
                                     "category": str(category.get("category") or "")}
         for category in (catalog or {}).get("categories") or [] for item in category.get("items") or []
-        if "poison" not in str(item["knowledge_id"]) and not item.get("restricted_to_tenant")
+        if not item.get("restricted_to_tenant")
     }
 
 

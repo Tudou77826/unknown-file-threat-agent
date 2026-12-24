@@ -963,7 +963,6 @@ def create_app(
         gaps_html, gaps_open = render_gaps(advice_service.overview()) if advice_service is not None else ("", 0)
         return pages.render_knowledge(
             knowledge_overview.get("adapter") or "null",
-            knowledge_overview.get("profile"),
             knowledge_overview.get("catalog"),
             # Same enriched payload the JSON endpoint serves: one translation
             # gate, so the page can never disagree with the API.

@@ -63,12 +63,21 @@ def compare_reports(before: dict[str, Any], after: dict[str, Any], *, against: s
                  "after": pick(new[name])["given"], "outcome": pick(new[name])["outcome"],
                  "reason": pick(new[name])["reason"]} for name in names]
 
+    before_ids = {name for rows in old.values() for row in rows for name in row.get("knowledge") or []}
+    recorded = any("knowledge" in row for rows in old.values() for row in rows)  # 早先的成绩没记这一项
+    served: dict[str, list[bool]] = {}
+    for name in sorted(shared):
+        for row in new[name]:
+            for item in row.get("knowledge") or []:
+                served.setdefault(item, []).append(row["outcome"] == "correct")
     facts = _facts(before, shared), _facts(after, shared)
     tone, headline = _judge(*facts)
     return {
         "against": against, "tone": tone, "headline": headline, "questions": len(shared),
         "only_shared": len(shared) < len(old) or len(shared) < len(new),
         "before": facts[0], "after": facts[1],
+        "knowledge": [{"id": item, "used": len(right), "correct": sum(right), "new": recorded and item not in before_ids}
+                      for item, right in sorted(served.items())],
         "worse": changed(diff["regressions"]), "better": changed(diff["improvements"]),
     }
 
@@ -95,6 +104,9 @@ def render_comparison(compared: dict[str, Any]) -> str:
         f"## 和 {compared['against']} 比：{compared['headline']}{note}", "",
         "| | 上次 | 这次 |", "|---|---|---|",
         *(f"| {label} | {old} | {new} |" for label, old, new in number_rows(compared)),
+        *([""] + ["这次用上的自己补的知识："] + [
+            f"- {row['id']}{'（新）' if row['new'] else ''}：用在 {row['used']} 题，其中判对 {row['correct']} 题"
+            for row in compared["knowledge"]] if compared["knowledge"] else []),
         *cases("变差", compared["worse"]), *cases("变好", compared["better"]),
     ])
 

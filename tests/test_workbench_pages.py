@@ -267,19 +267,17 @@ def test_knowledge_page_consumes_enriched_stats():
     client = _client(
         demo_run_service=_RunService("completed"),
         knowledge_overview={
-            "adapter": "reference",
-            "profile": "standard",
+            "adapter": "files",
             "catalog": {
                 "supplier_id": "reference-corpus",
-                "profile": "standard",
                 "categories": [
                     {
                         "category": "attack_technique",
                         "items": [
                             {
-                                "knowledge_id": "ke-judgment-poison-001",
+                                "knowledge_id": "T1053",
                                 "version": "1",
-                                "title": "注入演练条目",
+                                "title": "计划任务",
                                 "summary": "s",
                                 "restricted_to_tenant": None,
                             }
@@ -291,7 +289,7 @@ def test_knowledge_page_consumes_enriched_stats():
     )
     body = client.get("/workbench/knowledge").text
     assert "攻击技术库" in body  # category label, not the raw key
-    assert "注入演练样本" in body  # poison badge keyed off the id, not tenant
+    assert "计划任务" in body
     assert "SupplierRetrievalPort" not in body
     assert "SecurityKnowledgeService" not in body
 

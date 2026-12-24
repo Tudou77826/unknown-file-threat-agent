@@ -17,9 +17,9 @@ from threat_agent.contracts import (
     ResponseAction,
 )
 from threat_agent.contracts.investigation import CandidateVerdict, VerdictLevel
+from reference_knowledge import ReferenceKnowledgeAdapter
 from threat_agent.knowledge import (
     NullKnowledgeSupplier,
-    ReferenceKnowledgeAdapter,
     SecurityKnowledgeService,
 )
 from threat_agent.response_advisory.application.graph import ResponseGraph

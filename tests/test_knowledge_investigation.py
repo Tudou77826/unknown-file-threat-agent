@@ -27,7 +27,8 @@ from threat_agent.judgment.application.knowledge_baseline import run_knowledge_b
 from threat_agent.judgment.application.report_draft import ReportDraft
 from threat_agent.judgment.application.report_validation import ReportGroundingValidator
 from threat_agent.judgment.domain.models import Claim
-from threat_agent.knowledge import ReferenceKnowledgeAdapter, SecurityKnowledgeService
+from reference_knowledge import ReferenceKnowledgeAdapter
+from threat_agent.knowledge import SecurityKnowledgeService
 from threat_agent.shared.execution import ExecutionContext, bind_execution_context
 
 NOW = datetime(2026, 8, 12, tzinfo=timezone.utc)

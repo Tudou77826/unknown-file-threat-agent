@@ -83,6 +83,9 @@ def _comparison(detail: dict[str, Any]) -> str:
             for row in rows)
         return f"<p><b>{title} {len(rows)} 题</b></p><ul>{items}</ul>" if rows else ""
 
+    knowledge = "".join(
+        f"<li><span class='mono'>{escape(row['id'])}</span>{'（新）' if row['new'] else ''}："
+        f"用在 {row['used']} 题，其中判对 {row['correct']} 题</li>" for row in compared.get("knowledge") or [])
     note = f"两次考的题不完全一样，只比共同的 {compared['questions']} 题。" if compared["only_shared"] else ""
     return (
         f"<div class='card'><h2>和上次比 <span class='pill {tone}'>{escape(compared['headline'])}</span></h2>"
@@ -90,7 +93,8 @@ def _comparison(detail: dict[str, Any]) -> str:
         f"{choices}</select></label> {note}</p>"
         f"<table class='es-list'><thead><tr><th></th><th>上次</th><th>这次</th></tr></thead><tbody>{numbers}</tbody></table>"
         f"<div class='es-body'>{cases('变差', compared['worse'])}{cases('变好', compared['better'])}"
-        f"{'' if compared['worse'] or compared['better'] else '<p>每道题的对错都没变。</p>'}</div></div>"
+        f"{'' if compared['worse'] or compared['better'] else '<p>每道题的对错都没变。</p>'}"
+        f"{'<p><b>这次用上的自己补的知识</b></p><ul>' + knowledge + '</ul>' if knowledge else ''}</div></div>"
     )
 
 

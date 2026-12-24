@@ -83,3 +83,14 @@ def test_last_matching_exam_is_found_and_shown_on_the_page(tmp_path: Path):
     assert "<option value='old' selected>" in client.get("/workbench/eval/now?against=old").text
     assert client.get("/workbench/eval/now?against=nope").status_code == 404
     assert "和上次比" not in client.get("/workbench/eval/old").text
+
+
+def test_comparison_tells_which_added_knowledge_was_used():
+    before, after = _report(GOOD), _report(GOOD | {"q1": ("malicious", "unknown")})
+    for report, used in ((before, {"q0": ["old"]}), (after, {"q0": ["old", "exp-1"], "q1": ["exp-1"]})):
+        for group in report["portable"]["groups"]:
+            for row in group["rows"]:
+                row["knowledge"] = used.get(row["case_id"], [])
+    text = render_comparison(compare_reports(before, after))
+    assert "exp-1（新）：用在 2 题，其中判对 1 题" in text and "- old：用在 1 题，其中判对 1 题" in text
+    assert "自己补的知识" not in render_comparison(compare_reports(_report(GOOD), _report(GOOD)))

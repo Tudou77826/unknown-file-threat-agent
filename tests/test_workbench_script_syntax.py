@@ -32,13 +32,12 @@ STATIC_PAGES = {
     "preview/runs": pages.render_case_preview_runs,
     "/workbench/compare": lambda: pages.render_compare("run-a", "run-b"),
     "/workbench/settings": lambda: pages.render_settings(
-        {"items": [("研判模型", "m")], "knowledge_adapter": "reference"}
+        {"items": [("研判模型", "m")], "knowledge_adapter": "files"}
     ),
     "/workbench": lambda: pages.render_workbench(0),
     "/workbench/knowledge": lambda: pages.render_knowledge(
-        "reference",
-        "standard",
-        {"supplier_id": "s", "profile": "standard", "categories": []},
+        "files",
+        {"supplier_id": "s", "categories": []},
         {"total": 0, "by_status": {}, "by_category": {}, "recent": []},
     ),
     "/workbench/events/ref:x": lambda: pages.render_event_detail(

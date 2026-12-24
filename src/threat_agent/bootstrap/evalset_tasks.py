@@ -92,6 +92,17 @@ def _plain(value: Any) -> str:
     return "" if value is None else str(value)
 
 
+def _own_knowledge(events: Path) -> list[str]:
+    """这次调查用上了哪些自己补的知识。ATT&CK 手法几乎每题都有，不算。"""
+
+    if not events.is_file():
+        return []
+    found = {item["knowledge_id"] for line in events.read_text(encoding="utf-8").splitlines()
+             if (event := json.loads(line))["kind"] == "knowledge"
+             for item in (event.get("details") or {}).get("items") or [] if item["source_category"] != "attack_technique"}
+    return sorted(found)
+
+
 def _spoken_and_seen(events: Path) -> tuple[str, str, str]:
     """最后一版报告的文字、查回来的文字、报告自己写的结论。"""
 
@@ -179,7 +190,7 @@ def mark(record: RunRecord, case: Case, workdir: Path) -> dict[str, Any]:
     paper = case.task_input
     return {"case_id": case.case_id, "run_id": record.run_id, "title": paper["title"], "group": paper["group"],
             "group_title": paper["group_title"], "group_size": paper["group_size"], "answer": truth["answer"], "why": truth["why"], "given": given,
-            "outcome": result, "facts": facts,
+            "outcome": result, "facts": facts, "knowledge": _own_knowledge(workdir / "events.jsonl"),
             "reason": explain(result, facts, str(answer.get("seen") or ""), str(answer.get("note") or ""))
             or _failure(record)}
 

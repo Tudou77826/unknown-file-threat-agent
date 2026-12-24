@@ -16,7 +16,7 @@
 | 处置建议 | 独立建议图：动作分级、审批等级、missing_context 与 residual_risk |
 | 运行工作台 | 案件列表、SSE 实时运行视图、内联审批卡、知识命中面板、Checkpoint 重放 |
 | 实体数据层 | 集中保存演示实体、关系、活动、告警和资产资料，供场景详情与调查工具查询 |
-| 知识能力 | 供应方无关 RAG 端口；`attack` 档接入 MITRE ATT&CK v19.2 全量 697 条（离线词法检索） |
+| 知识能力 | 供应方无关 RAG 端口；内置 MITRE ATT&CK v19.2 全量 697 条，自己的知识写在 `corpora/knowledge`（离线词法检索） |
 | 可观测 | Langfuse 旁路 sink（缺包自动降级，不阻断业务） |
 | 评测内核 | `agent_eval`：Case/RunRecord/多维 Score 契约、并发 Runner、pass^k 聚合（业务适配器待接） |
 
@@ -38,7 +38,6 @@ THREAT_AGENT_API_KEY=<key>
 THREAT_AGENT_API_BASE=<OpenAI 兼容端点或 Anthropic Messages 端点>
 THREAT_AGENT_MODEL_PROVIDER=openai | anthropic
 MODEL_NAME=<model>
-KNOWLEDGE_ADAPTER=attack          # null | reference | attack
 ~~~
 
 ### 换模型
@@ -51,8 +50,9 @@ KNOWLEDGE_ADAPTER=attack          # null | reference | attack
 
 ## ATT&CK 知识语料
 
-`KNOWLEDGE_ADAPTER=attack` 时，`attack_technique` 知识源由离线构建的真实语料服务
-（仓库已内置 `corpora/attack_technique.jsonl`，v19.2 全量 697 条，含中文摘要与关键词，
+自己的研判经验、字段说明、处置规定写在 [corpora/knowledge](corpora/knowledge/README.md)，加一条不用改代码。
+
+ATT&CK 手法由离线构建的语料提供（仓库已内置 `corpora/attack_technique.jsonl`，v19.2 全量 697 条，含中文摘要与关键词，
 运行时零网络零模型调用）。数据更新或重建：
 
 ~~~powershell
@@ -183,7 +183,7 @@ src/threat_agent/
 ├── agent_eval/         可独立抽包的评测调度内核（Feature 16）
 ├── evalset/            通用题的读取、转成文字和打分，不依赖其他模块
 ├── response_advisory/  独立的处置建议图
-├── knowledge/          供应方无关 RAG 端口：ATT&CK 文件语料 / 参考语料 / Null / 路由组合器
+├── knowledge/          供应方无关 RAG 端口：ATT&CK 语料 / 自己补的知识文件 / 不用知识库 / 路由组合器
 ├── observability/      Langfuse 旁路 sink
 ├── presentation/       API、只读投影与运行工作台页面
 └── shared/             无业务语义的基础类型

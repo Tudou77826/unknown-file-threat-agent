@@ -39,10 +39,10 @@ from ..presentation import InMemoryCaseReadStore
 from ..presentation.api.routes import create_app
 from ..knowledge import (
     NullKnowledgeSupplier,
-    ReferenceKnowledgeAdapter,
     SecurityKnowledgeService,
 )
 from ..knowledge.adapters.attack_corpus import AttackCorpusSupplier
+from ..knowledge.adapters.local_files import LocalKnowledgeSupplier
 from ..knowledge.adapters.routing import RoutingSupplier
 from ..response_advisory import ResponseGraph, StructuredResponsePlanner
 from ..response_advisory.adapters import EntityResponseContextAdapter, ReferenceResponseContextAdapter
@@ -92,21 +92,18 @@ CASE_STORIES = {
 def build_knowledge_service(settings: AppSettings) -> SecurityKnowledgeService:
     """按管理面配置（首期为配置项）组装知识能力服务；Agent 运行中不可改。
 
-    adapter=attack（Feature 18）：ATT&CK 真实语料供应方接管 attack_technique
-    源，其余四类继续走参考适配器（真实数据到位前的占位与演练夹具）。"""
+    files：ATT&CK 手法读离线语料，其余四类读 corpora/knowledge 里自己写的条目。"""
 
     knowledge = settings.knowledge
-    if knowledge.adapter == "attack":
+    if knowledge.adapter == "files":
         adapter = RoutingSupplier(
             routes={
                 "attack_technique": AttackCorpusSupplier(
                     corpus_path=knowledge.attack_corpus_path
                 )
             },
-            default=ReferenceKnowledgeAdapter(profile=knowledge.reference_profile),
+            default=LocalKnowledgeSupplier(),
         )
-    elif knowledge.adapter == "reference":
-        adapter = ReferenceKnowledgeAdapter(profile=knowledge.reference_profile)
     else:
         adapter = NullKnowledgeSupplier()
     return SecurityKnowledgeService(adapter, timeout_seconds=knowledge.timeout_seconds)

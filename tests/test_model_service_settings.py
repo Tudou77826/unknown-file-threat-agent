@@ -157,7 +157,7 @@ def _client(tmp_path: Path):
     surface = _Surface(tmp_path, settings)
     app = create_app(
         InMemoryCaseReadStore(),
-        settings_overview={"items": [], "knowledge_adapter": "attack"},
+        settings_overview={"items": [], "knowledge_adapter": "files"},
         model_service_settings=surface,
     )
     return TestClient(app), surface

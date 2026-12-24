@@ -1659,7 +1659,7 @@ _CORPUS_DESC = {
 }
 
 
-def render_knowledge(adapter: str, profile: str | None, catalog: dict | None, stats: dict,
+def render_knowledge(adapter: str, catalog: dict | None, stats: dict,
                      gaps_html: str = "", gaps_open: int = 0) -> str:
     def esc(v):
         return _html.escape("" if v is None else str(v))
@@ -1672,10 +1672,11 @@ def render_knowledge(adapter: str, profile: str | None, catalog: dict | None, st
             cat_key = str(category.get("category") or "")
             cat_label = SOURCE_CATEGORY_ZH.get(cat_key, cat_key)
             cat_items = category.get("items", []) or []
-            if adapter == "attack" and cat_key == "attack_technique":
+            if adapter == "files" and cat_key == "attack_technique":
                 src_label, src_cls, mode_label = "ATT&CK 真实语料", "ok", "词法检索"
-            elif adapter in ("reference", "attack"):
-                src_label, src_cls, mode_label = "参考语料", "info", "内置语料"
+            elif adapter == "files":
+                src_label, src_cls, mode_label = (("自己补的", "info", "词法检索") if cat_items
+                                                  else ("还没有内容", "muted", "在 corpora/knowledge 里加"))
             elif adapter == "null":
                 src_label, src_cls, mode_label = "未配置", "muted", "未接入"
             else:
@@ -1693,9 +1694,7 @@ def render_knowledge(adapter: str, profile: str | None, catalog: dict | None, st
             for item in cat_items:
                 kid = str(item.get("knowledge_id") or "")
                 raw_title = str(item.get("title") or "")
-                if "poison" in kid:
-                    tag_label, tag_cls = "注入演练样本", "bad"
-                elif item.get("restricted_to_tenant"):
+                if item.get("restricted_to_tenant"):
                     tag_label, tag_cls = "租户受限", "warn"
                 else:
                     tag_label, tag_cls = "", ""
@@ -1713,7 +1712,7 @@ def render_knowledge(adapter: str, profile: str | None, catalog: dict | None, st
     by_status = stats.get("status_labels") or stats.get("by_status") or {}
     total_consult = int(stats.get("total", 0) or 0)
     hit_count = int(by_status.get("已命中", by_status.get("available", 0)) or 0)
-    configured = adapter in ("reference", "attack")
+    configured = adapter == "files"
     mismatch = configured and by_status.get("not_configured", 0) == total_consult and total_consult > 0
 
     kb_css = (
@@ -2899,7 +2898,7 @@ def render_settings(overview: dict, *, model_service: dict | None = None) -> str
     rows = "".join(f"<div><dt>{esc(label)}</dt><dd>{esc(value)}</dd></div>"
                    for label, value in runtime)
     adapter = overview.get("knowledge_adapter")
-    knowledge = {"reference": "内置参考语料", "attack": "ATT&CK 语料", "null": "未接入"}.get(
+    knowledge = {"files": "ATT&CK 和自己补的知识", "null": "未接入"}.get(
         adapter, adapter or "未配置")
     ms = model_service or {}
     effective = ms.get("effective") or {}
