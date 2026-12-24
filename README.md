@@ -142,11 +142,11 @@ uv run python attack_lab/capture_live_server.py --opscopilot "opscopilot.exe 路
 怎么用、内网怎么接、怎么加题，见 [evalset/README.md](evalset/README.md)。
 
 ~~~bash
-python -m threat_agent.bootstrap.eval_cli --suite portable --paper --name paper-1   # 笔试：考判断力，约 1 分钟
-python -m threat_agent.bootstrap.eval_cli --suite portable --name live-1 --workers 8 # 上机：考完整流程
+python -m threat_agent.bootstrap.eval_cli --paper --name paper-1   # 笔试：考判断力，约 1 分钟
+python -m threat_agent.bootstrap.eval_cli --name live-1           # 上机：考完整流程
 ~~~
 
-结果在工作台“评测”页看，也在 `outputs/eval/<名称>/report.md`。
+考完会说和上次比变好还是变差。结果在工作台“评测”页看，也在 `outputs/eval/<名称>/report.md`。
 
 ## 评测内核
 

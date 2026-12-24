@@ -93,7 +93,7 @@ class EvalServicePort(Protocol):
     """Read-only view over persisted agent_eval baseline outputs."""
 
     def list_baselines(self) -> dict: ...
-    def get_baseline(self, name: str) -> dict: ...
+    def get_baseline(self, name: str, against: str = "") -> dict: ...
 
 
 def _fmt_dur(value):
@@ -555,7 +555,7 @@ def create_app(
         try:
             job = eval_service.start_run(
                 name=str(body.get("name") or ""),
-                suite=str(body.get("suite") or "demo"),
+                suite=str(body.get("suite") or "portable"),
                 smoke=bool(body.get("smoke", False)),
                 epochs=int(body.get("epochs") or 1),
                 paper=bool(body.get("paper", False)),
@@ -983,12 +983,12 @@ def create_app(
         return pages.render_eval_list(overview)
 
     @app.get("/workbench/eval/{name}", response_class=HTMLResponse)
-    def eval_detail_page(name: str) -> str:
+    def eval_detail_page(name: str, against: str = "") -> str:
         if eval_service is None:
             raise HTTPException(status_code=503, detail="Eval service is not configured")
         try:
-            detail = eval_service.get_baseline(name)
-        except KeyError as error:
+            detail = eval_service.get_baseline(name, against)
+        except (KeyError, ValueError) as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
         if review_service is not None:
             detail["review_headlines"] = review_service.headlines(name)

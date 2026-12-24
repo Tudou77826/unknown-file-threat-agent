@@ -14,6 +14,7 @@ from typing import Any
 import uuid
 
 from ..evalset import PortableCase, tell
+from .eval_compare import compare_with, earlier_exams, number_rows
 
 _SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
@@ -48,7 +49,7 @@ class EvalOverviewService:
         self,
         *,
         name: str = "",
-        suite: str = "demo",
+        suite: str = "portable",
         smoke: bool = False,
         epochs: int = 1,
         paper: bool = False,
@@ -280,7 +281,16 @@ class EvalOverviewService:
             )
         return descs
 
-    def get_baseline(self, name: str) -> dict[str, Any]:
+    def _compared(self, name: str, report: dict[str, Any], against: str) -> dict[str, Any]:
+        """通用题：和哪次比、比出来怎样。"""
+
+        if not report.get("portable"):
+            return {}
+        compared = compare_with(self.eval_root, name, report, against)
+        return {"comparison": compared and {**compared, "numbers": number_rows(compared)},
+                "comparable": earlier_exams(self.eval_root, name, report)}
+
+    def get_baseline(self, name: str, against: str = "") -> dict[str, Any]:
         target = self._safe_dir(name)
         if target is None:
             raise KeyError(f"Eval baseline not found: {name}")
@@ -321,4 +331,5 @@ class EvalOverviewService:
             "markdown": markdown,
             "portable": report.get("portable"),
             "papers": _papers(target) if report.get("portable") else {},
+            **self._compared(target.name, {**report, "meta": meta}, against),
         }

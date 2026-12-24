@@ -1,11 +1,10 @@
 """F16 步骤 03 — 评测 CLI：跑批 → 回填产物清单 → 离线打分 → 报表。
 
 用法：
-    python -m threat_agent.bootstrap.eval_cli --name baseline        # 全套件
-    python -m threat_agent.bootstrap.eval_cli --smoke                # 单案例冒烟
-    python -m threat_agent.bootstrap.eval_cli --score-only --name baseline  # 只重打分
-    python -m threat_agent.bootstrap.eval_cli --suite portable --paper --name p1  # 通用题，笔试
-    python -m threat_agent.bootstrap.eval_cli --suite portable --name m1          # 通用题，上机
+    python -m threat_agent.bootstrap.eval_cli --name m1                  # 通用题，上机；考完自动和上次比
+    python -m threat_agent.bootstrap.eval_cli --paper --name p1          # 通用题，笔试
+    python -m threat_agent.bootstrap.eval_cli --smoke --name try         # 只跑一题
+    python -m threat_agent.bootstrap.eval_cli --score-only --name m1     # 不重跑，只重新打分
 """
 
 from __future__ import annotations
@@ -20,6 +19,7 @@ from ..agent_eval.rate_limit import RateLimitConfig, RateLimiter
 from ..agent_eval.reporter import render_markdown, summarize
 from ..agent_eval.runner import Runner, RunnerConfig
 from ..agent_eval.scoring import ScoreRunner
+from ..bootstrap.eval_compare import compare_with, render_comparison
 from ..bootstrap.eval_scorers import default_scorers
 from ..bootstrap.eval_tasks import (
     SecAgentEvalTask,
@@ -65,14 +65,14 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--name", default="baseline", help="输出目录名（outputs/eval/<name>）")
     parser.add_argument("--epochs", type=int, default=1)
-    parser.add_argument("--workers", type=int, default=2)
+    parser.add_argument("--workers", type=int, default=None, help="同时跑几题；通用题默认 8，其他默认 2")
     parser.add_argument("--timeout", type=float, default=900.0)
     parser.add_argument("--rpm", type=int, default=60, help="0=不限")
     parser.add_argument("--fresh", action="store_true")
     parser.add_argument("--smoke", action="store_true", help="只跑 1 个代表案例（L3 恶意）")
-    parser.add_argument("--suite", choices=["demo", "validation", "portable"], default="demo",
-                        help="demo=数据完整度轴（L0-L3）；validation=F19 技术覆盖轴（ATT&CK 剧本）；"
-                             "portable=与数据格式、工具无关的通用题（evalset/）")
+    parser.add_argument("--suite", choices=["demo", "validation", "portable"], default="portable",
+                        help="portable=通用题，判断改动好坏用这套（evalset/）；"
+                             "demo=同一案件给不同多少的数据；validation=按攻击手法编的案件")
     portable = parser.add_argument_group("通用题（--suite portable）")
     portable.add_argument("--paper", action="store_true", help="笔试：事实直接给模型看，不用工具，一题一次调用")
     portable.add_argument("--strong", action="store_true", help="笔试时改用 REVIEW_MODEL_NAME，用来检查题目本身")
@@ -81,6 +81,7 @@ def main(argv: list[str] | None = None) -> int:
     portable.add_argument("--without", default="网络", help="拿不到的数据类别，逗号分隔；默认没有网络，写空表示都有")
     portable.add_argument("--only", default="", help="只跑这些题或题组，逗号分隔")
     portable.add_argument("--adapter", default=None, help="把题目写进你的数据源的函数，写成 模块:函数")
+    portable.add_argument("--against", default="", help="和哪次成绩比，写评测名称；不写就找最近一次考法和题目都一样的")
     parser.add_argument("--score-only", action="store_true", help="跳过执行，仅对已有 run 重打分")
     skill_group = parser.add_mutually_exclusive_group()
     skill_group.add_argument("--skills-dir", type=Path, default=None, help="指定调查技能目录（用于对照实验）")
@@ -103,6 +104,10 @@ def main(argv: list[str] | None = None) -> int:
         resolved_skills_dir = evolution_store.candidate_skills_dir(args.candidate)
 
     output_dir = PROJECT_ROOT / "outputs" / "eval" / args.name
+    if args.score_only and (output_dir / "report.json").is_file():
+        # 重新打分要用当初那一套的打分办法
+        meta = json.loads((output_dir / "report.json").read_text(encoding="utf-8")).get("meta") or {}
+        args.suite = meta.get("suite") or args.suite
     settings = AppSettings.load(cli_overrides={})
     validation_roots = None
     if args.suite == "portable":
@@ -159,7 +164,7 @@ def main(argv: list[str] | None = None) -> int:
             task,
             output_dir=output_dir,
             config=RunnerConfig(
-                workers=args.workers,
+                workers=args.workers or (8 if args.suite == "portable" else 2),
                 epochs=args.epochs,
                 fresh=args.fresh,
                 timeout_seconds=args.timeout,
@@ -210,6 +215,15 @@ def main(argv: list[str] | None = None) -> int:
         report["portable"] = summarize_portable(pairs, output_dir)
         markdown = f"# {'笔试' if paper else '上机'}结果 {args.name}\n\n{render_summary(report['portable'])}\n\n{markdown}"
         print(render_summary(report["portable"]))
+        try:
+            compared = compare_with(output_dir.parent, args.name, report, args.against)
+        except ValueError as error:
+            compared = None
+            print(f"没有和上次比：{error}", file=sys.stderr)
+        if compared:
+            words = render_comparison(compared)
+            markdown = f"{words}\n\n{markdown}"
+            print(f"\n{words}")
     (output_dir / "report.json").write_text(
         json.dumps(report, ensure_ascii=False, indent=2, default=str), encoding="utf-8"
     )

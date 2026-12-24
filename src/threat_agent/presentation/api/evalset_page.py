@@ -62,6 +62,38 @@ def _case(name: str, row: dict[str, Any], paper: str, live: bool) -> str:
     )
 
 
+def _comparison(detail: dict[str, Any]) -> str:
+    """和上次比：先说变好还是变差，再列哪些题变了。"""
+
+    compared = detail.get("comparison")
+    if not compared:
+        return ""
+    choices = "".join(
+        f"<option value='{escape(name)}'{' selected' if name == compared['against'] else ''}>{escape(name)}</option>"
+        for name in dict.fromkeys([compared["against"], *detail["comparable"]]))
+    tone = {"better": "ok", "worse": "bad", "same": "muted"}[compared["tone"]]
+    numbers = "".join(f"<tr><td>{escape(label)}</td><td>{escape(old)}</td><td>{escape(new)}</td></tr>"
+                      for label, old, new in compared["numbers"])
+
+    def cases(title: str, rows: list[dict[str, Any]]) -> str:
+        items = "".join(
+            f"<li><b>{escape(row['title'])}</b> <small class='mono'>{escape(row['case_id'])}</small>："
+            f"原来判{ANSWER_ZH.get(row['before'] or '', '无结果')}，现在判{ANSWER_ZH.get(row['after'] or '', '无结果')}"
+            + (f"<small class='es-reason'>{escape(row['reason'])}</small>" if row["reason"] else "") + "</li>"
+            for row in rows)
+        return f"<p><b>{title} {len(rows)} 题</b></p><ul>{items}</ul>" if rows else ""
+
+    note = f"两次考的题不完全一样，只比共同的 {compared['questions']} 题。" if compared["only_shared"] else ""
+    return (
+        f"<div class='card'><h2>和上次比 <span class='pill {tone}'>{escape(compared['headline'])}</span></h2>"
+        "<p class='es-lead'><label>和这次比：<select onchange=\"location.search='against='+encodeURIComponent(this.value)\">"
+        f"{choices}</select></label> {note}</p>"
+        f"<table class='es-list'><thead><tr><th></th><th>上次</th><th>这次</th></tr></thead><tbody>{numbers}</tbody></table>"
+        f"<div class='es-body'>{cases('变差', compared['worse'])}{cases('变好', compared['better'])}"
+        f"{'' if compared['worse'] or compared['better'] else '<p>每道题的对错都没变。</p>'}</div></div>"
+    )
+
+
 def render_result(detail: dict[str, Any]) -> str:
     summary, meta = detail["portable"], detail.get("meta") or {}
     mode, counts = str(meta.get("mode") or "live"), summary["counts"]
@@ -82,7 +114,7 @@ def render_result(detail: dict[str, Any]) -> str:
         _CSS + f"<div class='card'><h2>{MODE_ZH[mode]}：{summary['total']} 题判对 {counts['correct']} 题，"
         f"{whole} 组里 {passed} 组全对</h2><p class='es-lead'>{MODE_NOTE[mode]}{missing}"
         "每组里的案子外表相似、答案不同，整组都对才说明不是猜的。</p>"
-        f"<div class='es-counts'>{wrong}</div></div><div class='card'>{body}</div>"
+        f"<div class='es-counts'>{wrong}</div></div>{_comparison(detail)}<div class='card'>{body}</div>"
     )
 
 

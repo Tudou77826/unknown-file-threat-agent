@@ -35,10 +35,14 @@
 - **笔试对，上机错，已经查到**：看报告生成和审核。
 
 ~~~bash
-python -m threat_agent.bootstrap.eval_cli --suite portable --paper --name paper-1
-python -m threat_agent.bootstrap.eval_cli --suite portable --name live-1 --workers 8
-python -m threat_agent.bootstrap.eval_cli --suite portable --only nightly-cleanup --name try-1
+python -m threat_agent.bootstrap.eval_cli --paper --name paper-1
+python -m threat_agent.bootstrap.eval_cli --name live-1
+python -m threat_agent.bootstrap.eval_cli --only nightly-cleanup --name try-1
 ~~~
+
+考完会直接告诉你和上次比变好还是变差、哪几道题变了，也在工作台“评测”里那次成绩的页面上。
+默认和最近一次考法、题目都一样的成绩比，要和别的比就加 `--against 名称`。
+**有调查没跑完，或者恶意的被判成正常，就先别用这次改动。** 47 题里差 3 题以内算正常波动。
 
 - `--split dev`（默认）34 题平时调试用；`--split holdout` 13 题**只在验收时跑**，不要对着它改，否则成绩没有意义。
 - `--without 网络`（默认）去掉网络记录，因为底座没有网络事件。拿不到别的数据也这样写，例如 `--without 网络,文件内容`。
