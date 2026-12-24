@@ -89,7 +89,7 @@ class ModelSettings(FrozenSettings):
     # messages. Selects the LangChain client in build_chat_model.
     provider: Literal["openai", "anthropic"] = "openai"
     model_name: str | None = None
-    max_tokens: int = Field(default=512, ge=1, le=32768)
+    max_tokens: int = Field(default=12288, ge=1, le=32768)
     context_window_tokens: int = Field(default=100000, ge=1024, le=1000000)
     timeout_seconds: float = Field(default=240, gt=0, le=1800)
     max_retries: int = Field(default=2, ge=0, le=10)
@@ -169,6 +169,8 @@ class AppSettings(FrozenSettings):
     observability: ObservabilitySettings
     workbench: WorkbenchSettings
     intake: IntakeSettings
+    # 看着像本项目的配置，但没有代码会读：多半是写错了名字，或者用的是已经删掉的旧配置
+    unused_keys: tuple[str, ...] = ()
 
     @classmethod
     def load(
@@ -188,7 +190,10 @@ class AppSettings(FrozenSettings):
         values.update(dict(environ if environ is not None else os.environ))
         values.update({key: value for key, value in (cli_overrides or {}).items() if value is not None})
 
+        read: set[str] = set()
+
         def get(name: str, default: Any = None, *legacy: str) -> Any:
+            read.update((name, *legacy))
             for key in (name, *legacy):
                 if key in values and values[key] not in (None, ""):
                     return values[key]
@@ -214,14 +219,14 @@ class AppSettings(FrozenSettings):
         disable_proxy = get("MODEL_DISABLE_PROXY", False)
         disable_tls_verify = get("MODEL_DISABLE_TLS_VERIFY", False)
 
-        def model(role: str) -> ModelSettings:
+        def model(role: str, max_tokens: int) -> ModelSettings:
             prefix = role.upper()
             return ModelSettings(
                 api_key=get(f"{prefix}_MODEL_API_KEY", common_api_key),
                 base_url=get(f"{prefix}_MODEL_API_BASE", common_base_url),
                 provider=get(f"{prefix}_MODEL_PROVIDER", common_provider),
                 model_name=get(f"{prefix}_MODEL_NAME", common_model_name),
-                max_tokens=get(f"{prefix}_MODEL_MAX_TOKENS", 512),
+                max_tokens=get(f"{prefix}_MODEL_MAX_TOKENS", max_tokens),
                 context_window_tokens=get(
                     f"{prefix}_MODEL_CONTEXT_WINDOW_TOKENS", common_context_window
                 ),
@@ -238,8 +243,8 @@ class AppSettings(FrozenSettings):
                 disable_tls_verify=disable_tls_verify,
             )
 
-        judgment_model = model("judgment")
-        response_model = model("response")
+        judgment_model = model("judgment", 12288)
+        response_model = model("response", 8192)
         # Report generation reuses the judgment model identity, but is a heavy
         # single-shot JSON output that deserves its own (larger) timeout and
         # token budget. Only identity fields inherit from judgment.
@@ -374,7 +379,10 @@ class AppSettings(FrozenSettings):
         )
         if settings.checkpoint.backend == "sqlite" and settings.checkpoint.path is None:
             raise ValueError("SQLite checkpoint backend requires THREAT_AGENT_CHECKPOINT_PATH")
-        return settings
+        families = {name.split("_")[0] for name in read}
+        unused = sorted(key for key, value in values.items() if value not in (None, "")
+                        and key not in read and "_" in key and key.split("_")[0] in families)
+        return settings.model_copy(update={"unused_keys": tuple(unused)})
 
     def require_models(self) -> None:
         for role, model in (
@@ -541,4 +549,6 @@ def format_effective_settings(settings: AppSettings) -> str:
             mark("port", settings.presentation.port, defaults.presentation.port),
         ]),
     ]
+    if settings.unused_keys:
+        lines.append("[不起作用] " + "、".join(settings.unused_keys) + " 没有对应的配置项，检查名字有没有写错")
     return "\n".join(lines)

@@ -41,6 +41,14 @@ MODEL_NAME=<model>
 KNOWLEDGE_ADAPTER=attack          # null | reference | attack
 ~~~
 
+### 换模型
+
+1. 改 `.env` 里的 `MODEL_NAME`，端点变了再改 `THREAT_AGENT_API_BASE` 和 `THREAT_AGENT_MODEL_PROVIDER`。
+   如果写了 `JUDGMENT_MODEL_NAME`、`RESPONSE_MODEL_NAME`，它们优先，也要一起改。
+2. 核对 `MODEL_CONTEXT_WINDOW_TOKENS`（上下文窗口）和 `JUDGMENT_MODEL_MAX_TOKENS`（单次最多输出）不超过新模型的上限。
+3. 运行 `uv run threat-agent-demo --check-model`，确认新模型会调工具、能按格式输出。写错名字的配置也会在这里列出来。
+4. 跑一次评测，用 `--against` 和换之前的成绩比：`uv run python -m threat_agent.bootstrap.eval_cli --name new-model --against <换之前的名字>`。
+
 ## ATT&CK 知识语料
 
 `KNOWLEDGE_ADAPTER=attack` 时，`attack_technique` 知识源由离线构建的真实语料服务

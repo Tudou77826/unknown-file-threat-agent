@@ -772,13 +772,14 @@ def workbench_application(settings: AppSettings):
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="启动调查工作台，或检查数据源接入")
+    parser = argparse.ArgumentParser(description="启动调查工作台，或检查数据源、模型能不能用")
     parser.add_argument("--database", help="Reference SQLite database path")
     parser.add_argument("--serve", action="store_true", help="Serve the investigation workbench")
     parser.add_argument("--check-provider", action="store_true", help="Check external reads without starting a run")
+    parser.add_argument("--check-model", action="store_true", help="Check tool calls and formatted output of each model")
     args = parser.parse_args()
-    if args.serve == args.check_provider:
-        parser.error("请在 --serve（启动工作台）和 --check-provider（检查数据源）中选一个")
+    if args.serve + args.check_provider + args.check_model != 1:
+        parser.error("请在 --serve（启动工作台）、--check-provider（检查数据源）和 --check-model（检查模型）中选一个")
     settings = AppSettings.load(cli_overrides={"DEMO_DATA_STORE_PATH": args.database})
     if args.check_provider:
         from .plugins import check_provider
@@ -788,6 +789,15 @@ def main() -> None:
         except (TypeError, ValueError, RuntimeError) as error:
             parser.error(str(error))
         return
+    if args.check_model:
+        from .model_check import check_models
+
+        try:
+            text, passed = check_models(settings)
+        except RuntimeError as error:
+            parser.error(str(error))
+        print(text, flush=True)
+        raise SystemExit(0 if passed else 1)
     print(format_effective_settings(settings), flush=True)
     import uvicorn
 
