@@ -68,10 +68,10 @@ def test_tool_distinguishes_source_failures_from_input_errors(exception, expecte
 
 
 def test_tool_examples_match_schemas_and_invalid_arguments_return_a_correction():
-    from threat_agent.judgment.application.tool_registry import TOOL_DEFINITIONS, TOOL_EXAMPLES
+    from threat_agent.judgment.application.tool_registry import BUILTINS
 
-    for name, schema, _description in TOOL_DEFINITIONS:
-        schema.model_validate(TOOL_EXAMPLES[name])
+    for item in BUILTINS.definitions:
+        item.input_model.model_validate(item.example)
 
     class UnexpectedGateway:
         def invoke(self, *args):
@@ -84,4 +84,4 @@ def test_tool_examples_match_schemas_and_invalid_arguments_return_a_correction()
     result = json.loads(process.invoke({"host_refs": "host-a"}))
     assert result["error"] == "tool_input_rejected"
     assert result["issues"][0]["field"] == "host_refs"
-    assert result["parameter_example"] == TOOL_EXAMPLES["query_process_activities"]
+    assert result["parameter_example"] == BUILTINS.examples["query_process_activities"]

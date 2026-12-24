@@ -15,6 +15,7 @@ from ..case_management.application.intake import pick
 from ..data_foundation.adapters import SQLiteActivityStore
 from ..data_foundation.adapters.unified_investigation_data import SQLiteUnifiedInvestigationDataAdapter
 from ..data_foundation.ports import InvestigationDataPort
+from ..judgment.application.tool_registry import BUILTINS, ToolRegistry
 from ..trajectory_review import (
     AnalystContext, Review, TrajectoryFacts, analyse, build_facts, load_sqlite_records,
 )
@@ -71,12 +72,14 @@ class TrajectoryReviewService:
         live_comparison: bool = False,
         model_factory: Callable[[], Any] | None = None,
         model_name: str = "",
+        registry: ToolRegistry = BUILTINS,
     ) -> None:
         self.eval_root = Path(eval_root)
         self.output_root = Path(output_root)
         self.case_roots = [Path(root) for root in case_roots]
         self.skills_root = Path(skills_root)
         self.runs = runs
+        self.registry = registry
         self.open_data = open_data
         # 本地库查得快，早先没留对照数据的调查可以在打开页面时现查
         self.live_comparison = live_comparison
@@ -263,12 +266,10 @@ class TrajectoryReviewService:
         return data
 
     def context(self) -> AnalystContext:
-        from ..judgment.application.tool_registry import TOOL_DEFINITIONS
-
         tools = []
-        for name, model, description in TOOL_DEFINITIONS:
-            fields = [key for key in model.model_fields if key not in {"limit", "cursor"}]
-            tools.append(f"{name}：{description} 可用条件：{', '.join(fields)}")
+        for item in self.registry.definitions:
+            fields = [key for key in item.input_model.model_fields if key not in {"limit", "cursor"}]
+            tools.append(f"{item.name}：{item.description} 可用条件：{', '.join(fields)}")
         skills = {path.parent.name: path.read_text(encoding="utf-8")
                   for path in sorted(self.skills_root.glob("*/SKILL.md"))}
         return AnalystContext(tools=tools, skills=skills)
@@ -347,6 +348,7 @@ class TrajectoryReviewService:
 
 def build_trajectory_review_service(settings: AppSettings, run_service: Any, *, project_root: Path,
                                     investigation_data: InvestigationDataPort | None = None,
+                                    registry: ToolRegistry = BUILTINS,
                                     ) -> TrajectoryReviewService:
     """用调查所用的同一个数据接口，对照出漏查的记录。"""
 
@@ -370,4 +372,5 @@ def build_trajectory_review_service(settings: AppSettings, run_service: Any, *, 
         live_comparison=investigation_data is None,
         model_factory=(lambda: build_review_model(settings)) if ready else None,
         model_name=model.model_name or "",
+        registry=registry,
     )

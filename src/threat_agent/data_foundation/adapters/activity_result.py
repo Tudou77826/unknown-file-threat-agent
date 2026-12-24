@@ -10,6 +10,8 @@ from ...contracts import (
     QueryExecutionBoundary, QueryFieldDefinition, QueryInterfaceDefinition, QueryScopeSnapshot,
 )
 
+from ...contracts.activity_query import own_filters
+
 
 INTERFACE_VERSION = "1.0"
 
@@ -55,16 +57,10 @@ def build_activity_result(
 
 def _scope_snapshot(query, start, end, hosts=None) -> QueryScopeSnapshot:
     filters: dict[str, Any] = {"activity_type": query.activity_type}
-    for name in (
-        "source_event_types", "process_refs", "endpoint_refs", "socket_refs", "file_refs",
-        "service_refs", "package_refs", "asset_refs", "user_refs", "results",
-        "operations", "protocols", "extension_schemas", "paths", "mentions",
-    ):
+    for name in ("source_event_types", *own_filters(query)):
         value = getattr(query, name, None)
         if value:
-            filters[name] = list(value)
-    if getattr(query, "executable", None):
-        filters["executable"] = query.executable
+            filters[name] = list(value) if isinstance(value, list) else value
     return QueryScopeSnapshot(
         host_refs=list(hosts if hosts is not None else query.host_refs),
         entity_refs=list(query.entity_refs), start_time=start, end_time=end, filters=filters,
@@ -80,17 +76,6 @@ def _interface_definition(query) -> QueryInterfaceDefinition:
         QueryFieldDefinition(name="raw_record_ref", value_type="string", semantic="受管原始记录引用", nullable=False),
     ]
     interface_id = f"activity-query/{query.activity_type}"
-    specific_filters = {
-        "process": ["process_refs", "operations", "executable"],
-        "network": ["process_refs", "endpoint_refs", "protocols"],
-        "socket": ["process_refs", "socket_refs"],
-        "file": ["file_refs", "paths", "process_refs", "operations"],
-        "service": ["service_refs", "operations"],
-        "package": ["package_refs", "file_refs"],
-        "asset": ["asset_refs"],
-        "authentication": ["user_refs", "results"],
-        "extension": ["extension_schemas", "mentions"],
-    }[query.activity_type]
     return QueryInterfaceDefinition(
         tenant_id=query.tenant_id,
         source_identity="activity-query-contract",
@@ -101,7 +86,7 @@ def _interface_definition(query) -> QueryInterfaceDefinition:
         supported_filters=[
             "host_refs", "entity_refs", "start_time", "end_time", "source_event_types",
             "cursor", "limit",
-            *specific_filters,
+            *own_filters(query),
         ],
         correlation_keys=["subject_refs", "actor_refs", "target_refs", "source_record_id"],
         max_page_size=1000,

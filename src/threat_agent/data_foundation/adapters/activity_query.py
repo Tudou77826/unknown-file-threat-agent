@@ -17,7 +17,7 @@ from ...contracts import (
     ServiceActivityQuery,
     SocketActivityQuery,
 )
-from ...contracts.activity_query import matches_text_filters
+from ...contracts.activity_query import unmet_filters
 from ..ports.evidence_query import DataAccessError
 from .activity_result import _evidence_reference, _interface_definition, _scope_snapshot, build_activity_result
 from .activity_store import SQLiteActivityStore, _read_activity
@@ -175,24 +175,7 @@ class SQLiteActivityQueryAdapter:
             requested = getattr(query, field, [])
             if requested and not actual.intersection(requested):
                 return False
-        if not matches_text_filters(activity, query):
-            return False
-        operations = getattr(query, "operations", [])
-        if operations and getattr(activity, "operation", None) not in operations:
-            return False
-        protocols = getattr(query, "protocols", [])
-        if protocols and getattr(activity, "protocol", None) not in protocols:
-            return False
-        results = getattr(query, "results", [])
-        if results and getattr(activity, "result", None) not in results:
-            return False
-        executable = getattr(query, "executable", None)
-        if executable and getattr(activity, "executable", None) != executable:
-            return False
-        schemas = getattr(query, "extension_schemas", [])
-        if schemas and getattr(activity, "extension_schema", None) not in schemas:
-            return False
-        return True
+        return not unmet_filters(activity, query)
 
     def _resolve_entity_refs(self, tenant_id: str, entity_refs: list[str]) -> set[str]:
         if not entity_refs:

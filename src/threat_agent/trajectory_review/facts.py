@@ -10,6 +10,8 @@ import json
 import re
 from typing import Any, Iterable
 
+from ..contracts.activity_query import FILTER_LABELS, unmet_filters
+from ..contracts.tool_catalog import tool_label
 from .models import (
     CallFact, KnowledgeGiven, KnowledgeUse, PeerRun, RecordFact, ReviewFinding, SharedIdentity, StepFact, TrajectoryFacts,
 )
@@ -24,17 +26,6 @@ SHOWN_TIMELINE = 10
 MAX_LINKED_PROCESSES = 30
 _SAME_SENTENCE = 0.8
 
-TOOL_LABELS = {
-    "query_process_activities": "查进程", "query_network_activities": "查网络连接",
-    "query_socket_activities": "查网络收发", "query_file_activities": "查文件变更",
-    "query_service_activities": "查系统服务", "query_package_activities": "查软件包",
-    "query_asset_activities": "查资产信息", "query_authentication_activities": "查登录",
-    "query_file_contents": "读文件内容", "query_extension_activities": "查其他记录", "query_related_alerts": "查相关告警",
-    "search_entities": "搜索实体", "explore_entity": "展开实体",
-    "get_raw_records": "读原始记录", "calculate_activity_metrics": "做统计",
-    "lookup_attack_technique": "查攻击技术库", "consult_judgment_experience": "查研判经验",
-    "interpret_telemetry_field": "查字段说明", "load_skill": "读调查技能",
-}
 # 只读资料，本来就不返回活动记录
 READING_TOOLS = {"load_skill", "lookup_attack_technique", "consult_judgment_experience",
                  "interpret_telemetry_field"}
@@ -48,15 +39,9 @@ TYPE_TOOLS = {
 _IGNORED_ARGUMENTS = {"host_refs", "limit", "cursor", "include", "relation_direction",
                       "relation_cursor", "timeline_cursor", "candidate_cursor", "field_paths", "max_records",
                       "candidate_limit", "observation_limit", "snapshot_limit", "alert_limit"}
-_ARGUMENT_LABELS = {
-    "executable": "程序路径等于", "operations": "动作只要", "protocols": "协议只要",
-    "process_refs": "只看", "file_refs": "只看文件", "entity_refs": "只看实体",
-    "service_refs": "只看服务", "endpoint_refs": "只看地址", "socket_refs": "只看会话",
-    "user_refs": "只看账号", "start_time": "时间从", "end_time": "时间到",
-    "source_event_types": "来源类型只要", "extension_schemas": "扩展类型只要",
+_ARGUMENT_LABELS = FILTER_LABELS | {
     "text": "关键词", "entity_type": "实体类型", "entity_ref": "实体", "alias_ref": "候选实体",
     "activity_refs": "指定记录", "operation": "统计方式", "skill_name": "技能", "query": "检索词",
-    "results": "结果只要", "paths": "路径等于", "mentions": "提到",
 }
 
 _LEVEL_CLAIMS = {
@@ -133,23 +118,13 @@ def _blocked_by(arguments: dict[str, Any], record: StoredRecord) -> list[str]:
     def add(key: str) -> None:
         blocked.append(_conditions({key: arguments[key]})[0])
 
-    executable = arguments.get("executable")
-    if executable and payload.get("executable") != executable:
-        add("executable")
-    for key, actual in (("operations", payload.get("operation")), ("paths", payload.get("path")), ("protocols", payload.get("protocol")),
-                        ("results", payload.get("result")),
-                        ("extension_schemas", payload.get("extension_schema"))):
-        if arguments.get(key) and actual not in arguments[key]:
-            add(key)
-    words = [str(word).casefold() for word in arguments.get("mentions") or [] if str(word).strip()]
-    written = json.dumps(payload.get("extension") or {}, ensure_ascii=False, default=str).casefold()
-    if words and not any(word in written for word in words):
-        add("mentions")
+    for key in unmet_filters(payload, arguments):
+        add(key)
     known = record.link_refs | {str(payload.get(key)) for key in (
-        "service_ref", "user_ref", "socket_ref", "destination_endpoint_ref", "asset_ref", "host_ref")}
+        "service_ref", "user_ref", "socket_ref", "destination_endpoint_ref", "asset_ref", "package_ref", "host_ref")}
     known |= {str(ref) for ref in payload.get("subject_refs") or []}
     for key in ("process_refs", "file_refs", "entity_refs", "service_refs", "endpoint_refs",
-                "socket_refs", "user_refs"):
+                "socket_refs", "user_refs", "asset_refs", "package_refs"):
         wanted = {plain_ref(ref) for ref in arguments.get(key) or []}
         if wanted and not wanted & known:
             add(key)
@@ -305,7 +280,7 @@ class _Builder:
         returned, hidden = _returned_ids(details)
         known = [record_id for record_id in returned if record_id in self.by_id]
         call = CallFact(
-            event=event, tool=name, title=TOOL_LABELS.get(name, name),
+            event=event, tool=name, title=tool_label(name),
             conditions=self.readable([explored] if (explored := _explored(details.get("result")))
                                      else _conditions(arguments)),
             returned_count=details.get("returned_count"),
@@ -334,7 +309,7 @@ class _Builder:
         titles = [str(item["title"]) for item in details.get("items") or []
                   if isinstance(item, dict) and item.get("title")]
         self.pending.append(CallFact(
-            event=event, tool=name, title=TOOL_LABELS.get(name, name), conditions=[str(asked)] if asked else [],
+            event=event, tool=name, title=tool_label(name), conditions=[str(asked)] if asked else [],
             entities=list(dict.fromkeys(titles))[:20]))
         self.pending_events.append(event)
 
@@ -350,7 +325,7 @@ class _Builder:
         if not name:
             guessed = re.search(r"query_(\w+?)'", message)
             name = f"query_{guessed[1]}_activities" if guessed else ""
-        self.pending.append(CallFact(event=event, tool=name, title=TOOL_LABELS.get(name, name or "工具"),
+        self.pending.append(CallFact(event=event, tool=name, title=tool_label(name) or "工具",
                                      error=message[:300]))
         self.pending_events.append(event)
 

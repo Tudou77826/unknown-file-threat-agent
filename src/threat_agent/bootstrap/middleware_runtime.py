@@ -50,6 +50,7 @@ from ..agent_middleware import (
 )
 from ..case_management import SingleHostBoundaryPolicy
 from ..contracts import InvestigationToolLedger, ToolRuntimeContext
+from ..contracts.tool_catalog import tool_label
 from ..data_foundation.ports.evidence_query import DataAccessError
 from ..judgment.adapters.knowledge_tools import knowledge_scenario_tools
 from ..judgment.application.investigation_prompt import planner_system_prompt
@@ -135,29 +136,6 @@ class LlmEventBridge(BaseCallbackHandler):
       since the previous planning call — this is the narrative spine the
       workbench groups by.
     """
-
-    # tool name -> human label for the round observation sentence
-    _TOOL_ZH = {
-        "query_process_activities": "进程与命令",
-        "query_network_activities": "网络连接",
-        "query_socket_activities": "网络收发",
-        "query_file_activities": "文件变更",
-        "query_service_activities": "系统服务",
-        "query_package_activities": "软件包来源",
-        "query_asset_activities": "资产基线",
-        "query_authentication_activities": "认证与会话",
-        "query_extension_activities": "扩展活动",
-        "query_file_contents": "文件内容",
-        "search_entities": "实体查询",
-        "query_related_alerts": "关联告警",
-        "explore_entity": "实体关联",
-        "get_raw_records": "原始记录",
-        "calculate_activity_metrics": "活动统计",
-        "lookup_attack_technique": "攻击技术库",
-        "consult_judgment_experience": "研判经验库",
-        "interpret_telemetry_field": "遥测字段说明",
-        "load_skill": "加载调查技能",
-    }
 
     _PHASE_LABEL = {
         "judgment_planning": "研判规划",
@@ -365,13 +343,13 @@ class LlmEventBridge(BaseCallbackHandler):
         self._round_index += 1
         labels: list[str] = []
         for tool, is_error in tools:
-            label = self._TOOL_ZH.get(tool, tool)
+            label = tool_label(tool)
             if label not in labels:
                 labels.append(label)
             if is_error:
                 failed.append(label)
         observation = (
-            f"第 {self._round_index} 轮：查询了" + "、".join(labels[:4])
+            f"第 {self._round_index} 轮：" + "、".join(labels[:4])
             + (f" 等 {len(labels)} 类" if len(labels) > 4 else "")
             + "。"
         )

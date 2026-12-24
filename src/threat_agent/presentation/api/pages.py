@@ -13,6 +13,7 @@ import json as _json
 import re as _re
 from urllib.parse import quote
 
+from ...contracts.tool_catalog import tool_label, tool_labels
 from . import eval_comparison, report_scene, skill_reader
 from .workbench_layout import (RUN_LAYOUT_CSS, SHARED_LAYOUT_CSS,
                                SIDEBAR_EARLY_JS, SIDEBAR_JS)
@@ -105,26 +106,6 @@ MIDDLEWARE_ZH = {
     "ToolHygieneMiddleware": ("参数清洗", "规范化与清洗工具入参"),
 }
 
-TOOL_ZH = {
-    "query_process_activities": "进程与命令",
-    "query_network_activities": "网络连接",
-    "query_socket_activities": "网络收发",
-    "query_file_activities": "文件变更",
-    "query_service_activities": "系统服务",
-    "query_package_activities": "软件包来源",
-    "query_asset_activities": "资产基线",
-    "query_extension_activities": "扩展记录",
-    "query_file_contents": "文件内容",
-    "search_entities": "实体查询",
-    "explore_entity": "实体关联探索",
-    "get_raw_records": "原始记录",
-    "calculate_activity_metrics": "活动统计",
-    "lookup_attack_technique": "查询攻击技术库",
-    "consult_judgment_experience": "查询研判经验",
-    "interpret_telemetry_field": "解析遥测字段",
-    "load_skill": "加载调查技能",
-}
-
 KIND_ZH = {
     "run": "启动", "graph": "编排", "thinking": "推理", "decision": "决策",
     "tool": "查询", "tool_error": "查询被拒", "context": "上下文",
@@ -189,7 +170,7 @@ def stage_zh(stage: str) -> str:
 def tool_zh(tool: str) -> str:
     if not tool or tool == "—":
         return "—"
-    return TOOL_ZH.get(tool, tool)
+    return tool_label(tool)
 
 
 def kind_zh(kind: str) -> str:
@@ -326,7 +307,7 @@ def translate_knowledge_message(message: str) -> str:
     if not message:
         return message
     text = message
-    for tool, label in TOOL_ZH.items():
+    for tool, label in tool_labels().items():
         text = text.replace(tool, label)
     for status, label in KNOWLEDGE_STATUS_ZH.items():
         text = text.replace(status, label)
@@ -352,7 +333,7 @@ LEGACY_TEXT_ZH = {
     "演示策略不批准执行高影响处置": "内置策略未批准高影响处置",
 }
 
-for _tool, _label in TOOL_ZH.items():
+for _tool, _label in tool_labels().items():
     LEGACY_TEXT_ZH[_tool] = _label
 for _status, _label in KNOWLEDGE_STATUS_ZH.items():
     LEGACY_TEXT_ZH[_status] = _label
@@ -902,7 +883,7 @@ def shell(title: str, active: str, content: str, sub: str = "", approvals_count:
         .replace("__VERDICT_PILL__", _json.dumps(VERDICT_PILL, ensure_ascii=False))
         .replace("__ACTION_ZH__", _json.dumps(ACTION_ZH, ensure_ascii=False))
         .replace("__ACTION_TYPES_ZH__", _json.dumps(ACTION_TYPES_ZH, ensure_ascii=False))
-        .replace("__TOOL_ZH__", _json.dumps(TOOL_ZH, ensure_ascii=False))
+        .replace("__TOOL_ZH__", _json.dumps(tool_labels(), ensure_ascii=False))
         .replace("__KIND_ZH__", _json.dumps(KIND_ZH, ensure_ascii=False))
         .replace("__KSTATUS_ZH__", _json.dumps(KNOWLEDGE_STATUS_ZH, ensure_ascii=False))
         .replace("__STAGE_ZH__", _json.dumps(STAGE_ZH, ensure_ascii=False))

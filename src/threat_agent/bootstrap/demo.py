@@ -733,7 +733,7 @@ def workbench_application(settings: AppSettings):
         if alert_intake is not None:
             stack.callback(alert_intake.close)
         reviews = build_trajectory_review_service(
-            settings, run_service, project_root=PROJECT_ROOT, investigation_data=data)
+            settings, run_service, project_root=PROJECT_ROOT, investigation_data=data, registry=registry)
         advice = build_knowledge_advice_service(settings, reviews, project_root=PROJECT_ROOT)
 
         def after_run(run_id: str) -> None:

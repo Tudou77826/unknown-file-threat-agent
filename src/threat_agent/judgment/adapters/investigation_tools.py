@@ -11,8 +11,6 @@ from typing import Any, Callable
 from ...contracts import (
     ActivityMetricResult,
     ActivityQueryResult,
-    AssetActivitiesInput,
-    AuthenticationActivitiesInput,
     AssetActivityQuery,
     AuthenticationActivityQuery,
     BoundaryDenied,
@@ -21,30 +19,24 @@ from ...contracts import (
     ExploreEntityInput,
     ExtensionActivitiesInput,
     ExtensionActivityQuery,
-    FileActivitiesInput,
     FileActivityQuery,
     FileContentsInput,
     GetRawRecordsInput,
     InvestigationToolLedger,
     InvestigationToolTrace,
-    NetworkActivitiesInput,
     NetworkActivityQuery,
-    PackageActivitiesInput,
     PackageActivityQuery,
-    ProcessActivitiesInput,
     ProcessActivityQuery,
     RawRecordResult,
     RawRecordView,
-    ServiceActivitiesInput,
     ServiceActivityQuery,
-    SocketActivitiesInput,
     SocketActivityQuery,
     Scope,
     SearchEntitiesInput,
     ToolRuntimeContext,
 )
 from ...contracts.situational_awareness import AlertClueQueryResult, AlertQuery, SearchAlertsInput
-from ...contracts.activity_query import matches_text_filters
+from ...contracts.activity_query import ignored_by_older_adapters
 from ...contracts.extension_tools import ToolObservation
 from ...data_foundation import (
     DataAccessError, DataQueryFailed, EntityTimelineQuery, InvestigationDataPort, UnsupportedDataQuery,
@@ -66,20 +58,8 @@ _QUERY_CLASSES = {
     "extension": ExtensionActivityQuery,
 }
 
-# Each domain tool has a fixed input schema whose fields are exactly the ones
-# the domain query accepts. The domain is encoded in the tool name, so there is
-# no "cross-domain rejection": fields of another domain simply do not exist.
-_DOMAIN_TOOLS = {
-    "query_process_activities": ("process", ProcessActivitiesInput),
-    "query_network_activities": ("network", NetworkActivitiesInput),
-    "query_socket_activities": ("socket", SocketActivitiesInput),
-    "query_file_activities": ("file", FileActivitiesInput),
-    "query_service_activities": ("service", ServiceActivitiesInput),
-    "query_package_activities": ("package", PackageActivitiesInput),
-    "query_asset_activities": ("asset", AssetActivitiesInput),
-    "query_authentication_activities": ("authentication", AuthenticationActivitiesInput),
-    "query_extension_activities": ("extension", ExtensionActivitiesInput),
-}
+# 按数据类型查活动的工具。参数由工具清单校验，这里只管转成对应的查询。
+_DOMAIN_TOOLS = {f"query_{domain}_activities": domain for domain in _QUERY_CLASSES}
 
 # 数据层约定的来源事件类型：文件内容快照与属性快照。
 FILE_CONTENT_EVENTS = ("file_content", "file_stat_snapshot")
@@ -137,6 +117,7 @@ class InvestigationToolGateway:
     ):
         self.registry = registry
         self.tool_names = registry.names
+        self._input_models = {item.name: item.input_model for item in registry.definitions}
         self.data = data
         self.boundary = boundary
         self.event_sink = event_sink or (lambda _kind, _message, _details=None: None)
@@ -164,7 +145,11 @@ class InvestigationToolGateway:
             with self._ledger_lock:
                 self.boundary.authorize_call(context, ledger, tool_name, arguments)
             if extension is None:
-                result = getattr(self, tool_name)(arguments, context, ledger)
+                if domain := _DOMAIN_TOOLS.get(tool_name):
+                    request = self._input_models[tool_name].model_validate(arguments)
+                    result = self._query_domain(domain, request, context, ledger)
+                else:
+                    result = getattr(self, tool_name)(arguments, context, ledger)
             else:
                 parsed = extension.input_model.model_validate(arguments)
                 arguments = parsed.model_dump(mode="json")
@@ -290,7 +275,7 @@ class InvestigationToolGateway:
     def _event_details(tool_name: str, arguments: dict[str, Any], result: Any) -> dict[str, Any]:
         # The domain is fixed by the tool name; arguments no longer carry an
         # activity_type field after the feature-09 split.
-        domain = _DOMAIN_TOOLS.get(tool_name, (None, None))[0]
+        domain = _DOMAIN_TOOLS.get(tool_name)
         details: dict[str, Any] = {
             "tool_name": tool_name,
             "activity_type": domain,
@@ -365,9 +350,9 @@ class InvestigationToolGateway:
 
     @staticmethod
     def _keep_requested(result, query):
-        """按路径和关键词再筛一遍：早先写好的数据适配包不认识这两个条件，会把没筛过的记录交回来。"""
+        """后来才有的条件再筛一遍：早先写好的数据适配包不认识，会把没筛过的记录交回来。"""
 
-        kept = [item for item in result.activities if matches_text_filters(item, query)]
+        kept = [item for item in result.activities if not ignored_by_older_adapters(item, query)]
         if len(kept) == len(result.activities):
             return result
         ids = {item.activity_id for item in kept}
@@ -419,22 +404,6 @@ class InvestigationToolGateway:
             observation=observation,
         )
 
-    def query_process_activities(self, raw, context, ledger):
-        request = ProcessActivitiesInput.model_validate(raw)
-        return self._query_domain("process", request, context, ledger)
-
-    def query_network_activities(self, raw, context, ledger):
-        request = NetworkActivitiesInput.model_validate(raw)
-        return self._query_domain("network", request, context, ledger)
-
-    def query_socket_activities(self, raw, context, ledger):
-        request = SocketActivitiesInput.model_validate(raw)
-        return self._query_domain("socket", request, context, ledger)
-
-    def query_file_activities(self, raw, context, ledger):
-        request = FileActivitiesInput.model_validate(raw)
-        return self._query_domain("file", request, context, ledger)
-
     def query_file_contents(self, raw, context, ledger):
         """文件内容和属性由数据层以固定的来源事件类型提供，单独成工具，免得埋在扩展活动里没人查。"""
 
@@ -457,26 +426,6 @@ class InvestigationToolGateway:
                     "filters": {**scope.filters, **({"paths": sorted(wanted)} if wanted else {})}}),
             }),
         })
-
-    def query_service_activities(self, raw, context, ledger):
-        request = ServiceActivitiesInput.model_validate(raw)
-        return self._query_domain("service", request, context, ledger)
-
-    def query_package_activities(self, raw, context, ledger):
-        request = PackageActivitiesInput.model_validate(raw)
-        return self._query_domain("package", request, context, ledger)
-
-    def query_asset_activities(self, raw, context, ledger):
-        request = AssetActivitiesInput.model_validate(raw)
-        return self._query_domain("asset", request, context, ledger)
-
-    def query_authentication_activities(self, raw, context, ledger):
-        request = AuthenticationActivitiesInput.model_validate(raw)
-        return self._query_domain("authentication", request, context, ledger)
-
-    def query_extension_activities(self, raw, context, ledger):
-        request = ExtensionActivitiesInput.model_validate(raw)
-        return self._query_domain("extension", request, context, ledger)
 
     def search_entities(self, raw, context, ledger):
         query = SearchEntitiesInput.model_validate(raw)

@@ -172,8 +172,8 @@ def investigation_gateway_tools(
         )
 
     return [
-        build(name, schema, description)
-        for name, schema, description in registry.definitions
+        build(item.name, item.input_model, item.description)
+        for item in registry.definitions
     ]
 
 

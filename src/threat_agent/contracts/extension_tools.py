@@ -27,3 +27,4 @@ class ToolSpec:
     input_model: type[StrictModel]
     example: dict
     execute: Callable[[StrictModel, ToolRuntimeContext], ToolObservation | ActivityQueryResult]
+    label: str = ""  # 页面上显示的中文名，可不填

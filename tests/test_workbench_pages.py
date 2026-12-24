@@ -61,7 +61,7 @@ class _RunService:
             run=_run(self.status),
             reference_dataset_id="ds",
             profile_id="l3-attribution-and-assets",
-            events=[_event(1, "round", "第 1 轮：查询了进程与命令。")],
+            events=[_event(1, "round", "第 1 轮：查进程。")],
         )
 
     def knowledge_stats(self):
@@ -318,7 +318,7 @@ def test_knowledge_card_lists_hit_items():
             {"knowledge_id": "T1095", "version": "19.2", "title": "非应用层协议（T1095）"},
         ],
     }))
-    assert "查询攻击技术库" in card
+    assert "查攻击技术库" in card
     assert "已命中" in card and "pill ok" in card
     assert "命中 2 条" in card
     assert "T1543.002" in card and "Systemd 服务" in card
@@ -341,7 +341,7 @@ def test_knowledge_card_falls_back_for_legacy_events():
         "status": "available",
     }))
     # No items in details: the message line is shown, no fabricated entries.
-    assert "查询研判经验" in card
+    assert "查研判经验" in card
     assert "已命中" in card
     assert "know-item" not in card
 
