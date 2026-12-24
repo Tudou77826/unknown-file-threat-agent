@@ -23,9 +23,6 @@ class ApplicationSettings(FrozenSettings):
     default_tenant: str = "default"
     # r8 实验开关：记忆契约提示段（归档启用问题解决前可关闭以隔离其影响）
     memory_contract_prompt: bool = True
-    # 报告管线：assembled=一次判断调用+代码装配+分级修复（默认）；
-    # legacy=整份 ReportDraft 生成+整份重写。REPORT_PIPELINE=legacy 即时回退。
-    report_pipeline: Literal["assembled", "legacy"] = "assembled"
 
 
 class CheckpointSettings(FrozenSettings):
@@ -287,7 +284,6 @@ class AppSettings(FrozenSettings):
             application=ApplicationSettings(
                 default_tenant=get("THREAT_AGENT_DEFAULT_TENANT", "default"),
                 memory_contract_prompt=get("MEMORY_CONTRACT_PROMPT", True),
-                report_pipeline=get("REPORT_PIPELINE", "assembled"),
             ),
             checkpoint=CheckpointSettings(
                 backend=get("THREAT_AGENT_CHECKPOINT_BACKEND", "sqlite"),

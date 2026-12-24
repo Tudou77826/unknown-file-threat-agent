@@ -603,11 +603,7 @@ class MiddlewareJudgmentRunner:
         if skills_catalog:
             system_prompt = system_prompt + "\n\n" + skills_catalog
         from ..judgment.application.reporting import PROMPT_VERSION as REPORT_PROMPT_VERSION
-        report_pipeline = (
-            settings.application.report_pipeline
-            if settings
-            else getattr(report_composer, "pipeline", None)
-        )
+        report_pipeline = getattr(report_composer, "pipeline", None)
         pub_target = getattr(report_publisher, "delegate", report_publisher)
         report_prompt_version = (
             getattr(pub_target, "prompt_version", None)

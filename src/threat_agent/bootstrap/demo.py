@@ -32,7 +32,6 @@ from ..judgment import (
     ReportGroundingValidator,
     ReportPublisher,
     ReportRepairCoordinator,
-    StructuredReportComposer,
 )
 from ..judgment.application.memory_store import MemoryStore
 from ..judgment.application.report_assembly import AssembledReportComposer
@@ -475,29 +474,19 @@ def assemble_investigation_run(
     # One archive memory per run, shared by the archive middleware, the
     # recall entries and the report composer's card-based input (design §4.1).
     memory_store = MemoryStore()
-    # 报告管线选择：assembled（一次判断调用+代码装配，默认）或 legacy。
-    # 两者发布同一 ReportDraft 形状；REPORT_PIPELINE=legacy 即时回退。
-    if settings.application.report_pipeline == "assembled":
-        report_delegate: StructuredReportComposer | AssembledReportComposer = AssembledReportComposer(
-            report_model, emit, tenant_id=tenant_id, memory_store=memory_store
-        )
-        report_prompt_version = "investigation-report/2.0-assembled"
-    else:
-        report_delegate = StructuredReportComposer(
-            report_model, emit, tenant_id=tenant_id, memory_store=memory_store
-        )
-        report_prompt_version = None
+    report_delegate = AssembledReportComposer(
+        report_model, emit, tenant_id=tenant_id, memory_store=memory_store
+    )
     report_composer = ObservableReportComposer(report_delegate, emit, stop_event)
     response_planner = ObservableResponsePlanner(
         StructuredResponsePlanner(response_model, emit), emit, stop_event
     )
-    publisher_kwargs = {"prompt_version": report_prompt_version} if report_prompt_version else {}
     report_publisher = ObservableReportPublisher(
         ReportPublisher(
             tenant_id=tenant_id,
             run_id=run_id,
             model_name=report_composer.model_name,
-            **publisher_kwargs,
+            prompt_version="investigation-report/2.0-assembled",
         ),
         emit,
     )
