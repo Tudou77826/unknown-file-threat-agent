@@ -121,12 +121,12 @@ VERDICT_LABEL_ZH = {
 }
 
 VERDICT_SUMMARY_ZH = {
-    "confirmed_malicious": "现有证据已满足恶意行为确认门槛，并形成可追溯的攻击活动链。",
-    "likely_malicious": "多项行为支持恶意假设，但仍缺少完成确认或排除反证所需的数据。",
-    "suspicious": "已观察到需要继续调查的可疑行为，当前证据不足以完成定性。",
-    "insufficient_evidence": "当前数据无法回答关键调查问题，系统保持证据不足结论。",
-    "likely_benign": "现有证据更支持合法活动解释，但结论仍受数据覆盖限制。",
-    "benign": "软件来源与批准业务行为构成完整反证，支持良性结论。",
+    "confirmed_malicious": "记录里看得到有害动作，并且和告警文件或这次运行连得上。",
+    "likely_malicious": "记录里看得到有害动作，个别环节还没有核实。",
+    "suspicious": "有具体的反常行为，但没有看到有害动作，需要人工核实。",
+    "insufficient_evidence": "决定好坏的那件事没有记录，现有数据判断不了。",
+    "likely_benign": "记录说明了它做什么，对得上正常用途，个别情况没有记录。",
+    "benign": "记录说明了它做什么，对得上正常用途，也没有冲突的记录。",
 }
 
 

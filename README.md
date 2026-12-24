@@ -48,6 +48,13 @@ MODEL_NAME=<model>
 3. 运行 `uv run threat-agent-demo --check-model`，确认新模型会调工具、能按格式输出。写错名字的配置也会在这里列出来。
 4. 跑一次评测，用 `--against` 和换之前的成绩比：`uv run python -m threat_agent.bootstrap.eval_cli --name new-model --against <换之前的名字>`。
 
+### 改判断标准或调查技能
+
+- **怎么定等级**只写在一处：[report_review.py](src/threat_agent/judgment/application/report_review.py) 里的 `VERDICT_STANDARD`。
+  写报告、复核结论和笔试都用它，改这一处就够。
+- **怎么查**写在 [investigation_skills](investigation_skills) 下各个 `SKILL.md`。不要在技能里写“满足什么就算恶意”，测试会拦下来。
+- 改完跑一次评测，用 `--against` 和改之前的成绩比。
+
 ## ATT&CK 知识语料
 
 自己的研判经验、字段说明、处置规定写在 [corpora/knowledge](corpora/knowledge/README.md)，加一条不用改代码。

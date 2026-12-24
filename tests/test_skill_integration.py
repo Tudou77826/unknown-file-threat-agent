@@ -12,6 +12,8 @@ from threat_agent.bootstrap.skill_tools import (
     discover_skills,
     format_skills_catalog_prompt,
 )
+from threat_agent.bootstrap.evalset_tasks import _PAPER_SYSTEM
+from threat_agent.judgment.application.report_review import VERDICT_STANDARD
 from threat_agent.presentation import InMemoryCaseReadStore
 from threat_agent.presentation.api.routes import create_app
 
@@ -26,6 +28,15 @@ def test_discover_repo_linux_unknown_file_skill():
     prompt = format_skills_catalog_prompt(skills)
     assert "linux-unknown-file" in prompt
     assert "load_skill" in prompt
+
+
+def test_only_the_shared_standard_decides_the_level():
+    """技能只讲怎么查。技能里再写一套定级条件，会和结论标准打架，改标准时还容易漏改。"""
+
+    words = ("确认恶意", "疑似恶意", "倾向良性", "确认良性", "证据不足", "malicious", "suspicious", "benign")
+    for skill in discover_skills(PROJECT_ROOT / "investigation_skills"):
+        assert not [word for word in words if word in skill.body], f"{skill.name} 里写了定级条件，请改 VERDICT_STANDARD"
+    assert VERDICT_STANDARD in _PAPER_SYSTEM
 
 
 def test_load_skill_tool_emits_event_and_guards_references(tmp_path: Path):
