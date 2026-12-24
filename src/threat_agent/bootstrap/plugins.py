@@ -5,7 +5,9 @@ from contextlib import ExitStack, contextmanager
 from importlib import metadata
 
 from ..judgment.application.tool_registry import ToolRegistry
-from ..plugins.v1 import API_VERSION, AlertBrowser, DataProvider, PluginContext, ProviderData
+from ..plugins.v1 import (
+    API_VERSION, AlertBrowser, AlertQuery, DataProvider, PluginContext, ProviderData, Scope,
+)
 
 
 def _load(group: str, name: str, context: PluginContext):
@@ -51,6 +53,7 @@ def installed_plugins(settings):
 def check_provider(settings) -> str:
     """Probe read contracts without creating a case, polling or invoking a model."""
     from .external_events import ExternalEvents
+    from .provider_check import describe
 
     with installed_plugins(settings) as (provider, registry):
         if provider is None:
@@ -61,11 +64,15 @@ def check_provider(settings) -> str:
         sources = events.sources()
         summary = f"v1 · {name} · 业务工具 {len(registry.extensions)} 个 · 活动类型 {len(sources)} 个"
         if not cards:
+            # 不知道该查哪台主机，逐类检查做不了
             return summary + " · 未返回告警，未验证详情和建案映射"
+        page = provider.data.query_alerts(AlertQuery(
+            tenant_id=settings.application.default_tenant, scope=Scope(host_ids=[]), limit=5))
+        detail = "\n" + describe(provider.data, settings.application.default_tenant, page.records)
         card = cards[0]
         events.sources(card["event_id"])
         events.activities(card["event_id"], None, "", 1, 1)
         if card["blocked_reason"]:
-            return summary + " · 详情读取通过 · " + card["blocked_reason"]
+            return summary + " · 详情读取通过 · " + card["blocked_reason"] + detail
         events.scene_alert(card["event_id"], card["alert_id"])
-        return summary + " · 告警读取、详情、活动分页及建案映射通过"
+        return summary + " · 告警读取、详情、活动分页及建案映射通过" + detail

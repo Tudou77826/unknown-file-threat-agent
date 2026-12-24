@@ -18,7 +18,7 @@ from threat_agent.contracts.activity_query import FILTER_LABELS, ActivityQueryBa
 from threat_agent.contracts.tool_catalog import TOOL_DEFINITIONS, tool_label
 from threat_agent.data_foundation.adapters.activity_query import SQLiteActivityQueryAdapter
 from threat_agent.judgment.adapters.investigation_tools import (
-    _DOMAIN_TOOLS, _QUERY_CLASSES, InvestigationToolGateway,
+    _DOMAIN_TOOLS, QUERY_CLASSES, InvestigationToolGateway,
 )
 from threat_agent.judgment.application.tool_registry import ToolRegistry
 from threat_agent.shared import StrictModel
@@ -41,18 +41,18 @@ RECORDS = {
     "authentication": AuthenticationActivity(**COMMON, host_ref="h", user_ref="u", result="success", operation="login"),
     "extension": ExtensionActivity(**COMMON, extension_schema="e", host_ref="h"),
 }
-FILTERS = [(domain, name) for domain, model in _QUERY_CLASSES.items() for name in own_filters(model)]
+FILTERS = [(domain, name) for domain, model in QUERY_CLASSES.items() for name in own_filters(model)]
 
 
 def _query(domain, **filters):
-    return _QUERY_CLASSES[domain](tenant_id="t", case_id="c", run_id="r", query_id="q", source_identity="s",
+    return QUERY_CLASSES[domain](tenant_id="t", case_id="c", run_id="r", query_id="q", source_identity="s",
                                   scope=Scope(host_ids=[]), **filters)
 
 
 def _mismatch(domain, name):
     """一个这条记录对不上的值。取值固定的条件挑另一个合法值。"""
 
-    annotation = _QUERY_CLASSES[domain].model_fields[name].annotation
+    annotation = QUERY_CLASSES[domain].model_fields[name].annotation
     if typing.get_origin(annotation) is not list:
         return "对不上的值"
     inner = typing.get_args(annotation)[0]
@@ -63,7 +63,7 @@ def _mismatch(domain, name):
 
 
 def test_every_domain_has_a_record_to_check_against():
-    assert set(RECORDS) == set(_QUERY_CLASSES)
+    assert set(RECORDS) == set(QUERY_CLASSES)
     for domain, record in RECORDS.items():
         assert SQLiteActivityQueryAdapter._matches(record, _query(domain), set())
 
@@ -82,8 +82,8 @@ def test_every_query_condition_really_filters(domain, name):
 def test_tool_arguments_and_queries_carry_the_same_conditions():
     models = {item.name: item.input_model for item in TOOL_DEFINITIONS}
     for name, domain in _DOMAIN_TOOLS.items():
-        assert set(models[name].model_fields) | {"activity_type", "scope"} >= set(own_filters(_QUERY_CLASSES[domain]))
-        assert set(models[name].model_fields) <= set(_QUERY_CLASSES[domain].model_fields)
+        assert set(models[name].model_fields) | {"activity_type", "scope"} >= set(own_filters(QUERY_CLASSES[domain]))
+        assert set(models[name].model_fields) <= set(QUERY_CLASSES[domain].model_fields)
     assert set(ActivityQueryBase.model_fields) >= {"host_refs", "start_time", "end_time", "limit", "cursor"}
 
 

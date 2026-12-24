@@ -106,7 +106,7 @@ FILTER_LABELS = {
 }
 
 # 条件 → 记录里要对上的字段
-_SAME_VALUE = {
+SAME_VALUE = {
     "operations": "operation", "paths": "path", "protocols": "protocol", "results": "result",
     "extension_schemas": "extension_schema",
 }
@@ -128,7 +128,7 @@ def unmet_filters(record: Any, asked: Any) -> list[str]:
     executable = read(asked, "executable")
     if executable and read(record, "executable") != executable:
         unmet.append("executable")
-    for name, field in _SAME_VALUE.items():
+    for name, field in SAME_VALUE.items():
         wanted = read(asked, name)
         if wanted and read(record, field) not in wanted:
             unmet.append(name)

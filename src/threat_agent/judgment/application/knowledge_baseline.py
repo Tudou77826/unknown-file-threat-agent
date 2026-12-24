@@ -35,7 +35,7 @@ _ACTIVITY_BRIEF_FIELDS = {
 }
 
 
-def _activity_brief(activity) -> str:
+def activity_brief(activity) -> str:
     fields = _ACTIVITY_BRIEF_FIELDS.get(activity.activity_type, ())
     details = "，".join(
         f"{key}={getattr(activity, key)}" for key in fields if getattr(activity, key) is not None
@@ -58,7 +58,7 @@ def verified_behavior_briefs(state: InvestigationState) -> list[str]:
         for activity in result.activities:
             if is_external_assessment(activity):
                 continue
-            briefs.append(_activity_brief(activity))
+            briefs.append(activity_brief(activity))
             if len(briefs) >= _MAX_BEHAVIOR_BRIEFS:
                 return briefs
     return briefs

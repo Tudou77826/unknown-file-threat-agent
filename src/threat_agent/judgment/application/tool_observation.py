@@ -122,7 +122,7 @@ def _reference_ids(references: Any) -> list[str]:
     return ids
 
 
-def _activity_brief(activity: dict[str, Any]) -> dict[str, Any]:
+def activity_brief(activity: dict[str, Any]) -> dict[str, Any]:
     item = {key: activity[key] for key in _ACTIVITY_FIELDS if activity.get(key) is not None}
     for key in ("subject_refs", "actor_refs", "target_refs"):
         refs = activity.get(key)
@@ -152,7 +152,7 @@ def brief_result(result: Any) -> Any:
         visible_ids = set()
         for activity in activities[:_MAX_BRIEF_ACTIVITIES]:
             if isinstance(activity, dict):
-                brief.append(_activity_brief(activity))
+                brief.append(activity_brief(activity))
                 visible_ids.add(activity.get("activity_id"))
         references = [ref for ref in data.get("evidence_references") or []
                       if isinstance(ref, dict) and ref.get("evidence_id") and ref.get("activity_ref") in visible_ids]
@@ -193,7 +193,7 @@ def brief_result(result: Any) -> Any:
         brief = []
         for activity in timeline[:10]:
             if isinstance(activity, dict):
-                brief.append(_activity_brief(activity))
+                brief.append(activity_brief(activity))
         result = {
             "returned_count": data.get("returned_count"),
             "evidence_references": _reference_ids(data.get("evidence_references")),

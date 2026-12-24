@@ -25,9 +25,25 @@ uv run --no-sync threat-agent-demo --check-provider
 
 ```text
 v1 · training · 业务工具 1 个 · 活动类型 1 个 · 告警读取、详情、活动分页及建案映射通过
+
+每类数据（用 1 台告警主机试查）
+  没接 · 查进程 query_process_activities
+      影响：看不到文件有没有运行、谁启动的、带了什么参数
+  有数据 · 查文件变更 query_file_activities · 抽到 4 条，查询条件都有效
+      注意：acting_process_ref 全是空的，看不出是哪个进程改的
+  没接 · 读文件内容 query_file_contents
+      影响：读不到脚本和配置写了什么，只能靠命令行和文件名猜用途
+  ……
+
+对判断的影响
+  按抽到的记录，这几类告警即使查得再全也不会判“确认恶意”：后门、数据外传
+
+合计：14 类里 3 类有数据，1 处要注意
 ```
 
-自检读取概览、第一条告警和一页关联活动，尝试构造建案输入。它不会创建案件、调用模型或执行业务工具。若来源没有告警，自检会提示哪些步骤尚未验证。
+第一行说明能不能打开告警和建案。下面逐类说明接没接上、缺了会影响什么、查询条件有没有真的生效。“没接”不是错误，按影响决定先补哪一类。
+
+自检从最近几条告警里取主机，每类抽最多 50 条，再拿其中一条把每个查询条件试一遍，一共约一百次小查询。它不会创建案件、调用模型或执行业务工具，也不输出记录内容。若来源没有告警，就不知道该查哪台主机，逐类检查会跳过。
 
 ```powershell
 uv run --no-sync threat-agent-demo --serve
@@ -74,6 +90,19 @@ reports = "site_adapter.exports:tools"
 
 `query_file` 应支持按完整路径 `paths` 过滤，`query_extension` 应支持按关键词 `mentions` 过滤。调查开场要靠它们查出告警文件在这个路径上的全部改动，以及提到它的变更单和运维记录。旧适配包不改也能用：宿主会把返回的这一页再筛一遍，但有用的记录可能排在后面几页，所以仍建议在数据源里过滤。文件活动请填写 `path` 和 `content_digest`，没有哈希就无法和变更单核对。
 
+### 程序不会报错、但要照着填的约定
+
+填错了不会报错，只会让调查少看到东西。自检会检查这几项。
+
+| 数据 | 约定 |
+|---|---|
+| 文件内容 | 作为扩展活动由 `query_extension` 提供。`extension.source_event_type` 填 `file_content`，`extension.source_data` 里放 `path` 和 `content` |
+| 文件属性 | 同上，`source_event_type` 填 `file_stat_snapshot`，`source_data` 里放 `path`、属主、权限和时间 |
+| 变更单、运维记录 | 作为扩展活动，正文放进 `extension.source_data`。模型能看到整份内容，超过 4000 字会截断 |
+| 其他活动的补充字段 | 放进 `extension.source_data`。模型只看得到[固定的一批字段名](../src/threat_agent/judgment/application/tool_observation.py)，其余的要靠“读原始记录”才看得到 |
+| 信誉、签名、批准一类的评价 | `source_event_type` 是 `file_reputation`、`source_assessment`、`approved_endpoint`、`package_provenance` 的记录会被剔除，不当证据 |
+| 主机名 | 告警里的 `host_ref` 和活动里的 `host_ref` 要是同一种写法，否则一条关联活动都查不到 |
+
 ### 告警和活动如何对应
 
 - **告警身份**由来源分区 `tenant_id`、来源系统 `source_system` 和记录 ID `source_record_id` 共同确定。保留源端稳定主键。同主机、同哈希的两次告警仍可分别调查。
@@ -85,6 +114,8 @@ reports = "site_adapter.exports:tools"
 ## 4. 增加业务调查工具
 
 参考[导出统计工具](../examples/standalone_provider/secagent_example/exports.py)。在黄区增加一个模块，用 `StrictModel` 定义参数，用 `ToolSpec` 声明工具名、描述、参数模型、示例和执行函数。将它加入现有工厂的返回值。与数据源共用连接的工具也可直接放到 `DataProvider.tools`。
+
+`ToolSpec` 的 `label` 可选，填中文名后，工作台和调查梳理会显示它，不填就显示工具名。
 
 执行函数接收已校验参数和宿主传入的运行上下文。运行身份与范围由宿主提供。工具只做查询，返回值决定后续用途。
 
@@ -103,6 +134,7 @@ reports = "site_adapter.exports:tools"
 |---|---|
 | 启动报告入口不存在或重名 | 检查当前 Python 环境、已安装包的入口组与入口名。配置错误会阻止启动 |
 | 自检提示未返回告警 | 检查来源账号可见范围、查询条件和样本时间。没有样本时，详情和建案映射仍待验证 |
+| 自检说某个条件没有生效 | 适配包收到了这个条件但没有用来过滤。按条件名补上，再跑一次自检 |
 | 有概览，明细为空 | 对照告警关联键、时区、聚合窗口、去重条件和明细留存周期 |
 | 工具提示不支持或查询失败 | 缺失能力返回 `UnsupportedDataQuery`，依赖故障返回 `DataQueryFailed`，查询成功且无匹配时返回空页。异常和工具结果进入轨迹前应脱敏 |
 

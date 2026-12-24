@@ -90,6 +90,7 @@ class Reader:
                 and (not query.entity_refs or set(row.subject_refs).intersection(query.entity_refs))
                 and (not query.file_refs or row.file_ref in query.file_refs)
                 and (not query.process_refs or row.acting_process_ref in query.process_refs)
+                and (not query.paths or row.path in query.paths)
                 and (not query.operations or row.operation in query.operations)
                 and (not query.source_event_types or "file_change" in query.source_event_types)]
         items, cursor = _page(rows, query.limit, query.cursor)

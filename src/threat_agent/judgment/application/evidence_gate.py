@@ -25,7 +25,7 @@ CAPABILITY_LABELS: dict[str, str] = {
 }
 
 
-def _activity_capabilities(activity: NormalizedActivity) -> set[str]:
+def activity_capabilities(activity: NormalizedActivity) -> set[str]:
     activity_type = activity.activity_type
     operation = getattr(activity, "operation", None)
     if activity_type == "process" and operation == "execute":
@@ -76,7 +76,7 @@ def cited_capabilities(state: InvestigationState, verdict: CandidateVerdict) -> 
     for ref in verdict.supporting_refs:
         activity = resolve_cited_activity(state, ref)
         if activity is not None:
-            capabilities |= _activity_capabilities(activity)
+            capabilities |= activity_capabilities(activity)
     return capabilities
 
 

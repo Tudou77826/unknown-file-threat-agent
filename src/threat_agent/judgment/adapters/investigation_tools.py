@@ -46,7 +46,7 @@ from ..application.report_validation import is_external_assessment
 from ..application.boundary import BoundaryViolationError, InvestigationBoundaryPort
 
 
-_QUERY_CLASSES = {
+QUERY_CLASSES = {
     "process": ProcessActivityQuery,
     "network": NetworkActivityQuery,
     "socket": SocketActivityQuery,
@@ -59,7 +59,7 @@ _QUERY_CLASSES = {
 }
 
 # 按数据类型查活动的工具。参数由工具清单校验，这里只管转成对应的查询。
-_DOMAIN_TOOLS = {f"query_{domain}_activities": domain for domain in _QUERY_CLASSES}
+_DOMAIN_TOOLS = {f"query_{domain}_activities": domain for domain in QUERY_CLASSES}
 
 # 数据层约定的来源事件类型：文件内容快照与属性快照。
 FILE_CONTENT_EVENTS = ("file_content", "file_stat_snapshot")
@@ -316,7 +316,7 @@ class InvestigationToolGateway:
         fingerprint = hashlib.sha256(
             f"{context.run_id}:{sequence}:{request.model_dump_json()}".encode()
         ).hexdigest()[:16]
-        query = _QUERY_CLASSES[activity_type](
+        query = QUERY_CLASSES[activity_type](
             tenant_id=context.tenant_id,
             case_id=context.case_id,
             source_identity="investigation-tool-gateway",

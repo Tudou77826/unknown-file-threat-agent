@@ -8,7 +8,7 @@ from threat_agent.contracts import InvestigationToolLedger, Scope, ToolRuntimeCo
 from threat_agent.data_foundation.adapters.activity_store import SQLiteActivityStore
 from threat_agent.data_foundation.adapters.unified_investigation_data import SQLiteUnifiedInvestigationDataAdapter
 from threat_agent.judgment import InvestigationToolGateway
-from threat_agent.judgment.application.evidence_gate import _activity_capabilities
+from threat_agent.judgment.application.evidence_gate import activity_capabilities
 
 
 def _reading(command, *lines):
@@ -58,11 +58,11 @@ def test_real_snapshot_observations_reach_graph_queries_and_original_lines(tmp_p
         assert {"observed_peer", "observed_connection", "observed_executable", "listens_on"} <= kinds
         process_result = gateway.invoke("query_process_activities", {"operations": ["observe"]}, context, ledger)
         assert len(process_result.activities) == 3
-        assert all(not _activity_capabilities(a) for a in process_result.activities)
+        assert all(not activity_capabilities(a) for a in process_result.activities)
         result = gateway.invoke("query_network_activities", {}, context, ledger)
         connection = next(a for a in result.activities if a.operation == "observe")
         assert connection.direction == "unknown" and connection.outcome == "unknown"
-        assert connection.peer_process_ref and not _activity_capabilities(connection)
+        assert connection.peer_process_ref and not activity_capabilities(connection)
         raw = gateway.invoke("get_raw_records", {"activity_refs": [connection.activity_id]}, context, ledger)
         lines = raw.records[0].payload["capture_evidence"][0]["lines"]
         assert len(lines) == 2 and 'pid=123' in lines[0] and 'pid=200' in lines[1]
