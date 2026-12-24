@@ -20,7 +20,7 @@ from threat_agent.contracts import (
     RunExecutionOutcome,
     RunExecutionRequest,
 )
-from threat_agent.presentation import InMemoryCaseReadStore, InMemoryDemoComparisonStore
+from threat_agent.presentation import InMemoryCaseReadStore
 from threat_agent.presentation.api.routes import create_app
 
 TENANT = "demo"
@@ -356,7 +356,7 @@ def test_workbench_api_lists_and_serves_runs(tmp_path: Path):
     )
     try:
         app = create_app(
-            InMemoryCaseReadStore(), InMemoryDemoComparisonStore({}), service
+            InMemoryCaseReadStore(), service
         )
         client = TestClient(app)
         started = client.post(

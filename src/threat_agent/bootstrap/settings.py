@@ -116,8 +116,6 @@ class DemoSettings(FrozenSettings):
     data_store_path: Path = PROJECT_ROOT / "outputs" / "demo-reference.sqlite"
     runtime_store_path: Path = PROJECT_ROOT / "outputs" / "investigation-runtime.sqlite"
     dataset_version: str = "2026.08.1"
-    data_profile: str = "l3-attribution-and-assets"
-    random_seed: int = 20260811
 
 
 class PresentationSettings(FrozenSettings):
@@ -344,8 +342,6 @@ class AppSettings(FrozenSettings):
                     "DEMO_RUNTIME_STORE_PATH", state_dir / "investigation-runtime.sqlite"
                 ),
                 dataset_version=get("DEMO_DATASET_VERSION", "2026.08.1"),
-                data_profile=get("DEMO_DATA_PROFILE", "l3-attribution-and-assets"),
-                random_seed=get("DEMO_RANDOM_SEED", 20260811),
             ),
             presentation=PresentationSettings(
                 host=get("THREAT_AGENT_API_HOST", "127.0.0.1"),
@@ -541,7 +537,6 @@ def format_effective_settings(settings: AppSettings) -> str:
         "[演示] "
         + "  ".join([
             mark("dataset", settings.demo.dataset_version, defaults.demo.dataset_version),
-            mark("profile", settings.demo.data_profile, defaults.demo.data_profile),
             mark("store", str(settings.demo.data_store_path), str(defaults.demo.data_store_path)),
         ]),
         "[服务] "

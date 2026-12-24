@@ -29,7 +29,6 @@ from ...contracts import (
 from ...contracts.run_operations import RunOperationBusy
 from ..projection.case_projector import case_read_payload
 from ..read_model.store import CaseReadStore
-from ..read_model.demo_store import DemoComparisonStore
 from . import pages
 from .knowledge_advice_page import render_advice, render_gaps
 from .review_page import render_review, render_run_review
@@ -158,7 +157,6 @@ class KnowledgeAdvicePort(Protocol):
 
 def create_app(
     store: CaseReadStore,
-    demo_store: DemoComparisonStore | None = None,
     demo_run_service: DemoRunServicePort | None = None,
     approval_service: ApprovalServicePort | None = None,
     debug_service: DebugServicePort | None = None,
@@ -214,22 +212,6 @@ def create_app(
     @app.get("/cases/{case_id}")
     def case_page(case_id: str, x_tenant_id: str = Header(default="default")):
         return RedirectResponse("/workbench")
-
-    # ------------------------------------------------------------- demo data
-
-    @app.get("/api/datasets")
-    def list_datasets() -> dict[str, Any]:
-        items = []
-        for dataset_id in (demo_store.dataset_ids() if demo_store is not None else []):
-            item = demo_store.get(dataset_id)
-            items.append({
-                "dataset_id": dataset_id,
-                "profiles": [
-                    {"profile_id": profile.profile_id, "level": profile.level}
-                    for profile in (item.profiles if item else [])
-                ],
-            })
-        return {"datasets": items}
 
     # ------------------------------------------------------------- runs
 

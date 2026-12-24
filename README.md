@@ -136,12 +136,6 @@ uv run python attack_lab/capture_live_server.py --opscopilot "opscopilot.exe 路
 采集保存匹配连接两端的原始行、进程列表中相关的行和程序路径，不采集完整命令行或数据库内容。
 快照只能证明采集时观察到的状态；进程启动和连接建立的时间不能由它推断。
 
-## 参考数据对照（不调用模型）
-
-~~~powershell
-uv run threat-agent-demo --database outputs/demo-reference.sqlite --output outputs/demo-comparison.json
-~~~
-
 ## 通用题：换了数据源也能考
 
 `evalset/` 里有 20 组 47 题，只写“机器上发生了什么”，不出现日志格式、表名和工具名。

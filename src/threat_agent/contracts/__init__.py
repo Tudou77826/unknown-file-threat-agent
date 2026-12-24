@@ -106,7 +106,6 @@ from .investigation_tools import (
 from .demo import (
     DataProfile,
     DataReadinessReport,
-    DemoComparisonReadModel,
     ProfileComparisonItem,
     ReadinessQuestion,
     ReferenceAsset,
@@ -167,7 +166,6 @@ __all__ = [
     "VerdictLevel",
     "DataProfile",
     "DataReadinessReport",
-    "DemoComparisonReadModel",
     "ProfileComparisonItem",
     "ReadinessQuestion",
     "ReferenceAsset",

@@ -98,7 +98,7 @@ class _ApprovalService:
 
 
 def _client(**kwargs):
-    return TestClient(create_app(InMemoryCaseReadStore(), None, **kwargs))
+    return TestClient(create_app(InMemoryCaseReadStore(), **kwargs))
 
 
 # --------------------------------------------------------------- approval card

@@ -119,7 +119,7 @@ def test_run_page_inline_scripts_parse():
         def knowledge_stats(self):
             return {}
 
-    client = TestClient(create_app(InMemoryCaseReadStore(), None, _Runs()))
+    client = TestClient(create_app(InMemoryCaseReadStore(), _Runs()))
     response = client.get("/workbench/runs/run-1")
     assert response.status_code == 200
     _assert_scripts_parse("/workbench/runs/{id}", response.text)
@@ -179,7 +179,7 @@ def test_inline_handlers_reference_declared_functions():
         def knowledge_stats(self):
             return {}
 
-    client = TestClient(create_app(InMemoryCaseReadStore(), None, _Runs()))
+    client = TestClient(create_app(InMemoryCaseReadStore(), _Runs()))
     failures += _handler_failures("/workbench/runs/{id}", client.get("/workbench/runs/run-1").text)
 
     assert not failures, "broken inline handlers: " + "; ".join(failures)

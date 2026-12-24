@@ -335,7 +335,7 @@ def _workbench(tmp_path, data, error=None):
         eval_root=tmp_path / "eval", output_root=tmp_path / "out", case_roots=[], skills_root=tmp_path / "skills",
         runs=runs, open_data=lambda: nullcontext(data))
     runs.on_finished(service.compare)
-    client = TestClient(create_app(InMemoryCaseReadStore(), None, runs, review_service=service))
+    client = TestClient(create_app(InMemoryCaseReadStore(), runs, review_service=service))
     return runs, service, client
 
 

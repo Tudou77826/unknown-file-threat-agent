@@ -141,7 +141,7 @@ def workbench(tmp_path):
     reviews.facts = lambda source: original(source).model_copy(update={"verdict": "suspicious"})
     runs.on_finished(service.after_run)
     overview = {"adapter": "reference", "profile": None, "catalog": CATALOG}
-    client = TestClient(create_app(InMemoryCaseReadStore(), None, runs, knowledge_overview=overview,
+    client = TestClient(create_app(InMemoryCaseReadStore(), runs, knowledge_overview=overview,
                                    review_service=reviews, advice_service=service))
     return runs, service, model, client
 

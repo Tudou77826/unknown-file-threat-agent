@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 from contextlib import ExitStack, contextmanager
-import json
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -16,8 +15,6 @@ from ..case_management import (
 )
 from ..case_management.application import evaluate_data_readiness
 from ..contracts import (
-    CaseReadModel,
-    DemoComparisonReadModel,
     ProfileComparisonItem,
     ToolRuntimeContext,
 )
@@ -27,7 +24,7 @@ from ..data_foundation.adapters import (
 )
 from ..data_foundation.adapters.alert_store import SQLiteAlertStore
 from ..data_foundation.adapters.unified_investigation_data import SQLiteUnifiedInvestigationDataAdapter
-from ..data_foundation.application import initialize_reference_demo, reference_activity_store_path
+from ..data_foundation.application import reference_activity_store_path
 from ..data_foundation.ports import InvestigationDataPort
 from ..judgment.application.tool_registry import BUILTINS, ToolRegistry
 from ..judgment import (
@@ -716,89 +713,6 @@ def run_demo_profile(
         assembly.close()
 
 
-def run_demo_comparison(
-    *,
-    store: SQLiteReferenceDataStore,
-    dataset_id: str,
-    settings: AppSettings,
-) -> DemoComparisonReadModel:
-    metadata = store.get_dataset(dataset_id, settings.demo.dataset_version)
-    if metadata.random_seed != settings.demo.random_seed:
-        raise RuntimeError(
-            f"Reference dataset seed mismatch: expected {settings.demo.random_seed}, "
-            f"got {metadata.random_seed}"
-        )
-    row = store.connection.execute(
-        "SELECT case_id FROM cases WHERE dataset_id=? AND dataset_version=?",
-        (dataset_id, metadata.dataset_version),
-    ).fetchone()
-    if row is None:
-        raise RuntimeError(f"Reference dataset has no case: {dataset_id}")
-    data_profiles = store.list_profiles(dataset_id, metadata.dataset_version)
-    if [profile.level for profile in data_profiles] != ["l0", "l1", "l2", "l3"]:
-        raise RuntimeError(f"Reference dataset must define exactly one L0-L3 profile: {dataset_id}")
-    if settings.demo.data_profile not in {profile.profile_id for profile in data_profiles}:
-        raise RuntimeError(
-            f"Configured demo profile is not present in {dataset_id}: {settings.demo.data_profile}"
-        )
-    # Readiness is derived purely from each profile's visible sources; no
-    # investigation is run here. AI investigation is triggered on demand.
-    profiles = [
-        ProfileComparisonItem(
-            profile_id=profile.profile_id,
-            level=profile.level,
-            readiness=evaluate_data_readiness(
-                profile,
-                case_id=row["case_id"],
-                tenant_id=settings.application.default_tenant,
-                run_id=f"demo-{dataset_id}-{profile.level}",
-            ),
-            case=CaseReadModel(
-                tenant_id=settings.application.default_tenant,
-                case_id=row["case_id"],
-                source_identity="demo-readiness",
-                lifecycle_status="not_investigated",
-            ),
-        )
-        for profile in data_profiles
-    ]
-    return DemoComparisonReadModel(
-        dataset_id=dataset_id,
-        dataset_version=metadata.dataset_version,
-        reference_data_notice=(
-            "本页面使用版本化合成参考数据，仅用于展示数据能力对研判质量的影响，"
-            "不代表生产环境检出率或模型效果。"
-        ),
-        fixed_conditions={
-            "case_id": row["case_id"],
-            "content_digest": metadata.content_digest,
-            "random_seed": metadata.random_seed,
-            "default_focus_profile": settings.demo.data_profile,
-            "judgment_planner": "framework-middleware",
-            "response_planner": "structured",
-            "rag_adapter": settings.knowledge.adapter,
-        },
-        profiles=profiles,
-    )
-
-
-def build_all_comparisons(settings: AppSettings) -> dict[str, DemoComparisonReadModel]:
-    store = SQLiteReferenceDataStore(settings.demo.data_store_path)
-    try:
-        metadata = initialize_reference_demo(
-            store,
-            project_root=PROJECT_ROOT,
-            tenant_id=settings.application.default_tenant,
-            import_activities=False,
-        )
-        return {
-            dataset_id: run_demo_comparison(store=store, dataset_id=dataset_id, settings=settings)
-            for dataset_id in metadata
-        }
-    finally:
-        store.close()
-
-
 @contextmanager
 def workbench_application(settings: AppSettings):
     """Use one provider for admission, data browsing, execution and checkpoint recovery."""
@@ -843,7 +757,6 @@ def workbench_application(settings: AppSettings):
         run_service.on_finished(after_run)
         app = create_app(
             InMemoryCaseReadStore(),
-            None,
             run_service,
             build_approval_service(settings, run_service),
             build_debug_service(settings, run_service)
@@ -870,56 +783,27 @@ def workbench_application(settings: AppSettings):
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run the controlled data-quality comparison demo")
+    parser = argparse.ArgumentParser(description="启动调查工作台，或检查数据源接入")
     parser.add_argument("--database", help="Reference SQLite database path")
-    parser.add_argument("--output", help="Write all comparison read models to this JSON file")
     parser.add_argument("--serve", action="store_true", help="Serve the investigation workbench")
     parser.add_argument("--check-provider", action="store_true", help="Check external reads without starting a run")
     args = parser.parse_args()
+    if args.serve == args.check_provider:
+        parser.error("请在 --serve（启动工作台）和 --check-provider（检查数据源）中选一个")
     settings = AppSettings.load(cli_overrides={"DEMO_DATA_STORE_PATH": args.database})
     if args.check_provider:
         from .plugins import check_provider
 
-        if args.serve or args.output:
-            parser.error("--check-provider is a standalone read-only check")
         try:
             print(check_provider(settings), flush=True)
         except (TypeError, ValueError, RuntimeError) as error:
             parser.error(str(error))
         return
     print(format_effective_settings(settings), flush=True)
-    if settings.workbench.data_provider != "local" and (not args.serve or args.output):
-        parser.error("External providers require --serve and do not generate demo comparisons")
-    comparisons = build_all_comparisons(settings) if not args.serve or args.output else {}
-    output = Path(args.output).resolve() if args.output else None
-    if output:
-        output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text(
-            json.dumps(
-                {key: value.model_dump(mode="json") for key, value in comparisons.items()},
-                ensure_ascii=False,
-                indent=2,
-            ),
-            encoding="utf-8",
-        )
-    if args.serve:
-        import uvicorn
+    import uvicorn
 
-        with workbench_application(settings) as app:
-            uvicorn.run(app, host=settings.presentation.host, port=settings.presentation.port)
-    else:
-        summary = {
-            key: [
-                {
-                    "profile": item.profile_id,
-                    "answerable_questions": len(item.readiness.answerable_questions),
-                    "verdict": item.case.judgment.verdict.level.value if item.case.judgment else None,
-                }
-                for item in comparison.profiles
-            ]
-            for key, comparison in comparisons.items()
-        }
-        print(json.dumps(summary, ensure_ascii=False, indent=2))
+    with workbench_application(settings) as app:
+        uvicorn.run(app, host=settings.presentation.host, port=settings.presentation.port)
 
 
 if __name__ == "__main__":

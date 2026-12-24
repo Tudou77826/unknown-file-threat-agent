@@ -17,8 +17,7 @@ def test_settings_precedence_and_path_resolution(tmp_path: Path):
     env_file.write_text(
         "THREAT_AGENT_CHECKPOINT_PATH=tmp/custom.sqlite\n"
         "THREAT_AGENT_DEFAULT_TENANT=from-file\n"
-        "JUDGMENT_MAX_ITERATIONS=12\n"
-        "DEMO_DATA_PROFILE=l1\n",
+        "JUDGMENT_MAX_ITERATIONS=12\n",
         encoding="utf-8",
     )
     settings = AppSettings.load(
@@ -28,7 +27,6 @@ def test_settings_precedence_and_path_resolution(tmp_path: Path):
     )
     assert settings.application.default_tenant == "from-cli"
     assert settings.judgment_budget.max_iterations == 12
-    assert settings.demo.data_profile == "l1"
     assert settings.checkpoint.path == Path(__file__).resolve().parents[1] / "tmp/custom.sqlite"
 
 

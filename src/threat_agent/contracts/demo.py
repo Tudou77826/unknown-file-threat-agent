@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Literal
 
 from pydantic import Field, model_validator
 
@@ -95,11 +95,3 @@ class ProfileComparisonItem(StrictModel):
     investigation_report: InvestigationReport | None = None
     new_fact_ids: list[str] = Field(default_factory=list)
     new_finding_ids: list[str] = Field(default_factory=list)
-
-
-class DemoComparisonReadModel(DemoSchemaModel):
-    dataset_id: str
-    dataset_version: str
-    reference_data_notice: str
-    fixed_conditions: dict[str, Any] = Field(default_factory=dict)
-    profiles: list[ProfileComparisonItem] = Field(min_length=1)

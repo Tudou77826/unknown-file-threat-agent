@@ -22,7 +22,7 @@ from threat_agent.contracts import (
     RunExecutionOutcome,
     RunExecutionRequest,
 )
-from threat_agent.presentation import InMemoryCaseReadStore, InMemoryDemoComparisonStore
+from threat_agent.presentation import InMemoryCaseReadStore
 from threat_agent.presentation.api.routes import create_app
 
 TENANT = "demo"
@@ -233,7 +233,7 @@ def test_sse_stream_and_evidence_endpoints(tmp_path: Path):
     service = _service(tmp_path, StreamExecution())
     try:
         app = create_app(
-            InMemoryCaseReadStore(), InMemoryDemoComparisonStore({}), service,
+            InMemoryCaseReadStore(), service,
             ApprovalService(
                 tenant_id=TENANT, approvals=RecordingApprovalPort(),
                 runtime_store=service.runtime_store, run_service=service,

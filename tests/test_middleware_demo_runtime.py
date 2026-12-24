@@ -37,7 +37,7 @@ from threat_agent.data_foundation import SQLiteInvestigationDataAdapter
 from threat_agent.judgment import InvestigationToolGateway
 from threat_agent.judgment.application.report_draft import ReportDraft
 from threat_agent.contracts.investigation import CandidateVerdict
-from threat_agent.presentation import InMemoryCaseReadStore, InMemoryDemoComparisonStore
+from threat_agent.presentation import InMemoryCaseReadStore
 from threat_agent.presentation.api.routes import create_app
 
 SCRIPT = [
@@ -418,8 +418,7 @@ class _FakeRunService:
 
 def test_api_starts_the_framework_runtime_and_rejects_legacy_selector():
     service = _FakeRunService()
-    comparisons = InMemoryDemoComparisonStore({})
-    app = create_app(InMemoryCaseReadStore(), comparisons, service)
+    app = create_app(InMemoryCaseReadStore(), service)
     client = TestClient(app)
 
     response = client.post("/api/investigations", json={
