@@ -14,14 +14,9 @@ from ...contracts import (
     AssetActivityQuery,
     AuthenticationActivityQuery,
     BoundaryDenied,
-    CalculateActivityMetricsInput,
     EntityExplorationResult,
-    ExploreEntityInput,
-    ExtensionActivitiesInput,
     ExtensionActivityQuery,
     FileActivityQuery,
-    FileContentsInput,
-    GetRawRecordsInput,
     InvestigationToolLedger,
     InvestigationToolTrace,
     NetworkActivityQuery,
@@ -38,6 +33,9 @@ from ...contracts import (
 from ...contracts.situational_awareness import AlertClueQueryResult, AlertQuery, SearchAlertsInput
 from ...contracts.activity_query import ignored_by_older_adapters
 from ...contracts.extension_tools import ToolObservation
+from ...contracts.investigation_tools import (
+    CalculateActivityMetricsInput, ExploreEntityInput, ExtensionActivitiesInput, FileContentsInput, GetRawRecordsInput,
+)
 from ...data_foundation import (
     DataAccessError, DataQueryFailed, EntityTimelineQuery, InvestigationDataPort, UnsupportedDataQuery,
 )

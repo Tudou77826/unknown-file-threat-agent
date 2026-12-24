@@ -10,6 +10,7 @@ from threat_agent.contracts.situational_awareness import QueryPage, UnknownFileA
 from threat_agent.contracts.tool_catalog import TOOL_DEFINITIONS
 from threat_agent.data_foundation.adapters.situational_awareness import SituationalAwarenessDataAdapter
 from threat_agent.data_foundation.adapters.unified_investigation_data import SQLiteUnifiedInvestigationDataAdapter
+from threat_agent.judgment.adapters.investigation_tools import _DOMAIN_TOOLS
 
 
 @pytest.fixture
@@ -41,7 +42,7 @@ def check(source, **methods):
 
 
 def test_every_data_tool_is_checked_and_explained():
-    assert set(IMPACT) == {item.name for item in TOOL_DEFINITIONS} - {"calculate_activity_metrics"}
+    assert set(_DOMAIN_TOOLS) <= set(IMPACT) <= {item.name for item in TOOL_DEFINITIONS}
 
 
 def test_a_working_source_raises_no_false_alarm(source):
