@@ -3,7 +3,7 @@
 from .case import InitialCase
 from .entity_data import (EntityObservation, EntityObservationPage, EntitySearchHit, EntitySearchResult,
                           EntitySnapshot, EntitySnapshotPage, SearchEntitiesInput)
-from .evidence import Coverage, Entity, Evidence, EvidenceBundle, EvidenceQuery, EvidenceStatus, Scope
+from .evidence import Coverage, Entity, Evidence, EvidenceStatus, Scope
 from .investigation import CandidateVerdict, JudgmentResult, VerdictLevel
 from .knowledge import (
     KnowledgeConsultation,
@@ -17,7 +17,6 @@ from .knowledge import (
     KnowledgeSourceCategory,
     KnowledgeSourceOutcome,
     KnowledgeSourceStatus,
-    knowledge_item_ref,
 )
 from .presentation import CaseReadModel
 from .response import ResponseAction, ResponsePlan
@@ -114,7 +113,6 @@ from .demo import (
     ReferenceDatasetMetadata,
     SourceCoverageRule,
 )
-from .intake import AlertIntakeRequest
 from .situational_awareness import (
     AlertQuery, AssessmentQuery, AssetInfo, DataQueryContext, FileHash,
     FileReputation, QueryPage, ReputationMatch, SourceAssessment, UnknownFileAlert,
@@ -144,7 +142,6 @@ __all__ = [
     "EntitySnapshot",
     "EntitySnapshotPage",
     "SearchEntitiesInput",
-    "EvidenceQuery",
     "InitialCase",
     "JudgmentResult",
     "KnowledgeConsultation",
@@ -158,7 +155,6 @@ __all__ = [
     "KnowledgeSourceCategory",
     "KnowledgeSourceOutcome",
     "KnowledgeSourceStatus",
-    "knowledge_item_ref",
     "ResponseAction",
     "ResponsePlan",
     "ResponseContext",
@@ -166,7 +162,6 @@ __all__ = [
     "Coverage",
     "Entity",
     "Evidence",
-    "EvidenceBundle",
     "EvidenceStatus",
     "Scope",
     "VerdictLevel",
@@ -252,7 +247,6 @@ __all__ = [
     "JudgmentExperienceLookupInput",
     "KnowledgeConsultationRecord",
     "KnowledgeToolName",
-    "AlertIntakeRequest",
     "AlertQuery", "AssessmentQuery", "AssetInfo", "DataQueryContext", "FileHash",
     "FileReputation", "QueryPage", "ReputationMatch", "SourceAssessment", "UnknownFileAlert",
     "ApprovalDecision",

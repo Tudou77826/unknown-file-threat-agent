@@ -318,18 +318,3 @@ class SecurityKnowledgeService:
         if any(outcome.items for outcome in outcomes):
             return "available", limitations
         return "empty", ["所有知识来源均无相关结果"]
-
-
-def category_limitations_of(source: KnowledgeSourceCategory) -> tuple[str, ...]:
-    """业务侧查询某来源类别的固定使用边界（供测试与审计使用）。"""
-    return _CATEGORY_LIMITATIONS[source]
-
-
-def sources_for(scene: KnowledgeScene, intent: KnowledgeIntent) -> tuple[KnowledgeSourceCategory, ...]:
-    """业务侧查询某场景/意图映射的知识来源（供测试与编排使用）。"""
-    sources = _SCENE_INTENT_SOURCES.get((scene, intent))
-    if sources is None:
-        raise UnsupportedKnowledgeRequestError(
-            f"业务场景与查询意图组合不存在知识来源映射：{scene}/{intent}"
-        )
-    return sources

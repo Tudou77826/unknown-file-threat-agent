@@ -23,7 +23,6 @@ from threat_agent.contracts.activity import (
 )
 from threat_agent.judgment.application.evidence_gate import (
     cited_capabilities,
-    collect_capabilities,
     gate_verdict,
 )
 
@@ -98,16 +97,6 @@ def _verdict(level, threat_type, supporting_refs=None):
     )
 
 
-def test_collect_capabilities_observes_execution_network_and_file_change():
-    state = _with_activities(_state(), [
-        _activity("process", "execute"),
-        _activity("network", "connect"),
-        _activity("file", "write"),
-    ])
-    caps = collect_capabilities(state)
-    assert caps == {"execution", "network", "file_change"}
-
-
 def test_confirmed_backdoor_c2_kept_when_floor_met_by_cited_evidence():
     state = _with_activities(_state(), [
         _activity("process", "execute"),
@@ -128,7 +117,6 @@ def test_uncited_ledger_data_cannot_help_verdict_pass_the_floor():
         _activity("file", "write"),
     ])
     file_ref = state.tool_ledger.query_results[0].activities[1].activity_id
-    assert collect_capabilities(state) == {"execution", "file_change"}
     assert cited_capabilities(
         state, _verdict(VerdictLevel.CONFIRMED_MALICIOUS, "backdoor_c2", [file_ref])
     ) == {"file_change"}

@@ -64,11 +64,6 @@ class KnowledgeSettings(FrozenSettings):
     timeout_seconds: float = Field(default=10.0, gt=0, le=300)
 
 
-class EvidenceQuerySettings(FrozenSettings):
-    default_limit: int = Field(default=1000, ge=1, le=5000)
-    max_limit: int = Field(default=5000, ge=1, le=5000)
-
-
 class ArchiveSettings(FrozenSettings):
     """上下文归档护栏（设计稿《上下文归档与召回》4.6）：区间过短时归档无
     收益，确定性拒绝，挡掉逐轮细碎归档。"""
@@ -168,7 +163,6 @@ class AppSettings(FrozenSettings):
     judgment_budget: JudgmentBudgetSettings
     response_budget: ResponseBudgetSettings
     knowledge: KnowledgeSettings
-    evidence_query: EvidenceQuerySettings
     archive: ArchiveSettings
     recall: RecallSettings
     judgment_model: ModelSettings
@@ -325,10 +319,6 @@ class AppSettings(FrozenSettings):
                 attack_corpus_path=path("KNOWLEDGE_ATTACK_CORPUS", DEFAULT_ATTACK_CORPUS_PATH),
                 timeout_seconds=get("KNOWLEDGE_TIMEOUT_SECONDS", 10.0),
             ),
-            evidence_query=EvidenceQuerySettings(
-                default_limit=get("EVIDENCE_QUERY_DEFAULT_LIMIT", 1000),
-                max_limit=get("EVIDENCE_QUERY_MAX_LIMIT", 5000),
-            ),
             archive=ArchiveSettings(
                 min_span_rounds=get("ARCHIVE_MIN_SPAN_ROUNDS", 2),
                 min_span_tokens=get("ARCHIVE_MIN_SPAN_TOKENS", 1000),
@@ -390,8 +380,6 @@ class AppSettings(FrozenSettings):
                 ],
             ),
         )
-        if settings.evidence_query.default_limit > settings.evidence_query.max_limit:
-            raise ValueError("EVIDENCE_QUERY_DEFAULT_LIMIT cannot exceed EVIDENCE_QUERY_MAX_LIMIT")
         if settings.checkpoint.backend == "sqlite" and settings.checkpoint.path is None:
             raise ValueError("SQLite checkpoint backend requires THREAT_AGENT_CHECKPOINT_PATH")
         return settings

@@ -39,16 +39,6 @@ TransientTransportError = (
 )
 
 
-def classify_llm_error(error: Exception) -> str:
-    """Return ``parse``, ``transport`` or ``fatal`` for a raised model error."""
-
-    if isinstance(error, ParseError):
-        return "parse"
-    if isinstance(error, TransientTransportError):
-        return "transport"
-    return "fatal"
-
-
 def invoke_llm(
     invoke: Callable[[], Any],
     *,
@@ -109,7 +99,7 @@ def invoke_llm(
     ) from last_error
 
 
-__all__ = ["StructuredValidationError", "classify_llm_error", "invoke_llm"]
+__all__ = ["StructuredValidationError", "invoke_llm"]
 
 
 class _NoToolCallError(OutputParserException):

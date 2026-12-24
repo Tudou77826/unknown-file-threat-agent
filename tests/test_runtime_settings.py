@@ -48,16 +48,6 @@ def test_documented_defaults_match_runtime_without_model_credentials(tmp_path: P
     assert documented.response_model.api_key is None
 
 
-def test_settings_reject_invalid_limits(tmp_path: Path):
-    env_file = tmp_path / ".env"
-    env_file.write_text(
-        "EVIDENCE_QUERY_DEFAULT_LIMIT=100\nEVIDENCE_QUERY_MAX_LIMIT=10\n",
-        encoding="utf-8",
-    )
-    with pytest.raises(ValueError, match="cannot exceed"):
-        AppSettings.load(env_file=env_file, environ={})
-
-
 def test_llm_mode_requires_both_model_configurations(tmp_path: Path):
     settings = AppSettings.load(env_file=tmp_path / "missing.env", environ={})
     with pytest.raises(RuntimeError, match="judgment"):

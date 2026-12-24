@@ -1,5 +1,4 @@
 from .evidence_query import DataAccessError, DataQueryFailed, UnsupportedDataQuery
-from .situational_awareness import SituationalAwarenessDataPort
 from .ingestion import ActivityIngestionStore, SourceParser
 from .activity_query import (
     AssetActivityQueryPort, AuthenticationActivityQueryPort, ExtensionActivityQueryPort, FileActivityQueryPort,
@@ -15,7 +14,7 @@ from .investigation_data import (
 
 __all__ = [
     "ActivityIngestionStore", "DataAccessError", "SourceParser",
-    "DataQueryFailed", "UnsupportedDataQuery", "SituationalAwarenessDataPort",
+    "DataQueryFailed", "UnsupportedDataQuery",
     "AuthenticationActivityQueryPort",
     "ProcessActivityQueryPort", "NetworkActivityQueryPort", "SocketActivityQueryPort",
     "FileActivityQueryPort", "ServiceActivityQueryPort", "PackageActivityQueryPort",

@@ -4,7 +4,6 @@ import pytest
 from pydantic import ValidationError
 
 from threat_agent.contracts import (
-    EvidenceQuery,
     InitialCase,
     KnowledgeConsultation,
     KnowledgeConsultationContext,
@@ -34,13 +33,6 @@ def test_initial_case_contract_round_trip():
 
 
 def test_evidence_and_knowledge_contracts_are_distinct():
-    evidence_query = EvidenceQuery(
-        **contract_fields(),
-        query_id="query-evidence",
-        domain="process",
-        evidence_types=["process_exec"],
-        scope=Scope(host_ids=["host-a"]),
-    )
     # 业务知识咨询只有业务语义字段；授权与证据体系都不出现在请求上
     knowledge_consultation = KnowledgeConsultation(
         scene="unknown_file_investigation",
@@ -49,7 +41,6 @@ def test_evidence_and_knowledge_contracts_are_distinct():
             telemetry_field_ids=["netflow.session_reset_count"]
         ),
     )
-    assert evidence_query.domain == "process"
     assert set(knowledge_consultation.model_dump()) == {"scene", "intent", "context"}
     # 知识条目不是证据：字段集合与证据契约无交集语义
     assert "evidence_id" not in KnowledgeItem.model_json_schema()["properties"]

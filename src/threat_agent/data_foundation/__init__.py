@@ -1,7 +1,6 @@
 """Security data access ports and local development adapters."""
 
 from .ports.evidence_query import DataAccessError, DataQueryFailed, UnsupportedDataQuery
-from .ports.situational_awareness import SituationalAwarenessDataPort
 from .adapters.situational_awareness import SituationalAwarenessDataAdapter
 from .adapters.reference_store import SQLiteReferenceDataStore
 from .adapters.activity_store import SQLiteActivityStore
@@ -25,7 +24,7 @@ from .ports.investigation_data import (
 __all__ = [
     "DataAccessError",
     "DataQueryFailed", "UnsupportedDataQuery",
-    "SituationalAwarenessDataPort", "SituationalAwarenessDataAdapter",
+    "SituationalAwarenessDataAdapter",
     "AuthenticationActivityQueryPort",
     "SQLiteReferenceDataStore",
     "ActivityIngestionStore",

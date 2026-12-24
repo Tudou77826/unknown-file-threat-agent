@@ -117,9 +117,3 @@ class KnowledgeConsultationResult(ContractModel):
     items: list[KnowledgeItem] = Field(default_factory=list)
     source_outcomes: list[KnowledgeSourceOutcome] = Field(default_factory=list)
     limitations: list[str] = Field(default_factory=list)
-
-
-def knowledge_item_ref(item: KnowledgeItem) -> str:
-    """统一引用定位：knowledge_id@version#chunk_id（设计 §5）。"""
-
-    return f"{item.knowledge_id}@{item.version}#{item.chunk_id}"

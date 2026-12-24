@@ -7,7 +7,6 @@ from typing import Any, Literal
 from pydantic import Field
 
 from ..shared import StrictModel
-from .common import ContractModel
 
 
 class EvidenceStatus(str, Enum):
@@ -66,19 +65,3 @@ class Scope(StrictModel):
     start_time: datetime | None = None
     end_time: datetime | None = None
     expansion_policy: Literal["deny", "approval_required", "automatic"] = "approval_required"
-
-
-class EvidenceBundle(StrictModel):
-    status: EvidenceStatus
-    evidence: list[Evidence] = Field(default_factory=list)
-    coverage: Coverage
-    limitations: list[str] = Field(default_factory=list)
-
-
-class EvidenceQuery(ContractModel):
-    query_id: str = Field(min_length=1)
-    domain: str = Field(min_length=1)
-    evidence_types: list[str] = Field(min_length=1)
-    scope: Scope
-    parameters: dict[str, Any] = Field(default_factory=dict)
-    limit: int = Field(default=1000, ge=1, le=5000)

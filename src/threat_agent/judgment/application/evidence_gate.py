@@ -43,22 +43,6 @@ def _activity_capabilities(activity: NormalizedActivity) -> set[str]:
     return set()
 
 
-def collect_capabilities(state: InvestigationState) -> set[str]:
-    """Deterministically report which evidence capabilities the run covered.
-
-    Purely observational: it only reports whether the run observed activity of
-    a given kind, never whether that activity is malicious. The verdict gate
-    does NOT use this — it builds capabilities only from the verdict's own
-    citations (see ``cited_capabilities``).
-    """
-
-    capabilities: set[str] = set()
-    for result in state.tool_ledger.query_results:
-        for activity in result.activities:
-            capabilities |= _activity_capabilities(activity)
-    return capabilities
-
-
 def resolve_cited_activity(state: InvestigationState, ref: str) -> NormalizedActivity | None:
     """Resolve a cited reference to the activity it points at, if reachable.
 
@@ -124,7 +108,6 @@ __all__ = [
     "ACCEPTED_CAPABILITIES",
     "CAPABILITY_LABELS",
     "cited_capabilities",
-    "collect_capabilities",
     "gate_verdict",
     "resolve_cited_activity",
 ]

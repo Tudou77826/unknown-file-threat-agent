@@ -3,13 +3,9 @@
 from .capability import (
     SecurityKnowledgeService,
     UnsupportedKnowledgeRequestError,
-    category_limitations_of,
-    sources_for,
 )
 
 __all__ = [
     "SecurityKnowledgeService",
     "UnsupportedKnowledgeRequestError",
-    "category_limitations_of",
-    "sources_for",
 ]
